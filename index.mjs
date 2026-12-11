@@ -48,7 +48,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   function snapshot() {
     const config = getConfig();
     return {
-      version: '0.3.1',
+      version: '0.3.2',
       hosted,
       stateDirectory: directory,
       ui: {
@@ -130,7 +130,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
         step('注入译文', result.state === 'Applied', result.state + (result.error ? '：' + result.error : ''));
       }
     }
-    return { steps, note: '本插件只处理界面汉化，不改动网关配置，也不需要重启 Claude 才能恢复网络。' };
+    return { steps };
   }
 
   const confirmed = (value, name) => {
@@ -139,7 +139,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
 
   const tools = {
     claude_zh_plus_status: {
-      description: '查看 Claude 中文界面插件的状态：界面汉化、自动注入守护与最近一次注入结果。只读；本插件不启代理、不改网关。',
+      description: '查看状态：界面汉化、自动注入守护与最近一次注入结果。只读。',
       args: noArgs,
       execute: async () => text(snapshot())
     },
@@ -168,7 +168,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       execute: async () => text(await diagnose())
     },
     claude_zh_plus_repair: {
-      description: '一键修复：关闭残留的开发者工具窗口、重新准备译文并注入。只处理界面汉化，不改动网关配置、不启动代理。会短暂操作 Claude 窗口，需先征得用户同意，并把 confirm 设为 "repair"。',
+      description: '关闭残留开发者工具窗口、重新准备译文并注入。会短暂操作 Claude 窗口，需确认并把 confirm 设为 "repair"。',
       args: { type: 'object', properties: { confirm: { type: 'string' } }, additionalProperties: false },
       execute: async ({ confirm } = {}) => {
         confirmed(confirm, 'repair');
@@ -222,7 +222,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       }
     },
     claude_zh_plus_copy: {
-      description: '中文副本模式：build 用 plus 的完整译文包复制并重建一份中文 Claude 副本（不改官方安装、不碰网关），launch 启动副本，remove 删除副本，status 查看状态。build/remove 会短暂关闭正在运行的 Claude，需要用户确认并把 confirm 设为动作名。',
+      description: '中文副本：build 复制并重建中文 Claude 副本，launch 启动副本，remove 删除副本，status 查看状态。build/remove 会短暂关闭 Claude，需确认并把 confirm 设为动作名。',
       args: { type: 'object', properties: { action: { type: 'string', enum: ['status', 'build', 'launch', 'remove'] }, confirm: { type: 'string' } }, required: ['action'], additionalProperties: false },
       execute: async ({ action, confirm }) => {
         if (action === 'status') return text(copyZh.status());
@@ -246,7 +246,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       }
     },
     claude_zh_plus_config: {
-      description: '读取或修改插件配置（自动注入开关、界面语言、调试端口）。不传 patch 则只读；修改会先校验，不合法直接报错。本插件不管理代理或网关。',
+      description: '读取或修改插件配置（自动注入开关、界面语言、调试端口）。不传 patch 则只读；修改会先校验。',
       args: { type: 'object', properties: { patch: { type: 'object' } }, additionalProperties: false },
       execute: async ({ patch } = {}) => {
         if (patch && Object.keys(patch).length) { store.patch(patch); syncAutoApply(); }

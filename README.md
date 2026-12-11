@@ -2,7 +2,7 @@
 
 # magpie-claude-desktop-zh-plus
 
-Claude Desktop 中文汉化 magpie 插件。只处理界面汉化：不启动代理、不翻译思考内容、不改动 Claude 的网关配置。
+Claude Desktop 中文汉化 magpie 插件。
 
 ## 两种模式
 
@@ -20,7 +20,7 @@ Claude Desktop 中文汉化 magpie 插件。只处理界面汉化：不启动代
 
 - 启动即中文，所有页面都中文。
 - 不弹文件框，不依赖窗口焦点。
-- 不修改官方安装、不碰网关配置。
+- 不修改官方安装。
 - 需要从副本入口启动（插件控制台提供启动按钮）。
 - 官方版本更新后，副本会标记为需要重建。
 

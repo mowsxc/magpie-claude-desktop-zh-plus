@@ -1,7 +1,7 @@
 {
   "name": "magpie-claude-desktop-zh-plus",
-  "version": "0.3.1",
-  "description": "Claude Desktop 中文汉化 magpie 插件：注入模式与中文副本模式，不改网关配置",
+  "version": "0.3.2",
+  "description": "Claude Desktop 中文汉化 magpie 插件：注入模式与中文副本模式",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
