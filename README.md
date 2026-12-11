@@ -1,3 +1,5 @@
+![Claude 中文](icon.png)
+
 # magpie-claude-desktop-zh-plus
 
 Claude Desktop 中文汉化 magpie 插件。只处理界面汉化：不启动代理、不翻译思考内容、不改动 Claude 的网关配置。

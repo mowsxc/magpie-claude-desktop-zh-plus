@@ -21,7 +21,8 @@
     "integrations/windows-runtime",
     "ui",
     "README.md",
-    "LICENSE.zh-upstream"
+    "LICENSE.zh-upstream",
+    "icon.png"
   ],
   "keywords": [
     "magpie",
