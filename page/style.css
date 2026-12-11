@@ -1,0 +1,6 @@
+:root { color-scheme: light dark; }
+body { margin: 0; font: 14px/1.6 system-ui, "Microsoft YaHei", sans-serif; background: var(--magpie-bg, Canvas); color: var(--magpie-fg, CanvasText); }
+.launcher { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; }
+.launcher h1 { margin: 4px 0 0; font-size: 20px; }
+.launcher p { margin: 0; opacity: .7; }
+.launcher button { margin-top: 8px; padding: 6px 16px; font: inherit; cursor: pointer; }

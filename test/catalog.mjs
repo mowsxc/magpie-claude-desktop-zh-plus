@@ -1,0 +1,104 @@
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { loadVerified, buildResponses, syncCatalogs, checkLocale } from '../lib/catalog.mjs';
+import { readAsarFile, listAsarDir } from '../lib/asar.mjs';
+
+const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-cat-'));
+
+function writeCatalog(dir, map) {
+  fs.mkdirSync(dir, { recursive: true });
+  const hash = sha(JSON.stringify(map));
+  fs.writeFileSync(path.join(dir, `${hash}.json`), JSON.stringify(map));
+  return hash;
+}
+
+// 按 asar 的真实布局构造一个最小包：16 字节头 + JSON 目录 + 数据区。
+function makeAsar(file, files) {
+  const tree = { files: {} };
+  const chunks = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(files)) {
+    const parts = name.split('/');
+    let node = tree;
+    for (const part of parts.slice(0, -1)) node = node.files[part] ??= { files: {} };
+    const data = Buffer.from(content);
+    node.files[parts.at(-1)] = { size: data.length, offset: String(offset), integrity: { algorithm: 'SHA256', hash: sha(data), blockSize: 4194304, blocks: [sha(data)] } };
+    chunks.push(data);
+    offset += data.length;
+  }
+  const json = Buffer.from(JSON.stringify(tree));
+  const padded = Math.ceil(json.length / 4) * 4;
+  const header = Buffer.alloc(16 + padded);
+  header.writeUInt32LE(4, 0);
+  header.writeUInt32LE(padded + 8, 4);
+  header.writeUInt32LE(padded + 4, 8);
+  header.writeUInt32LE(json.length, 12);
+  json.copy(header, 16);
+  fs.writeFileSync(file, Buffer.concat([header, ...chunks]));
+}
+
+test('译文校验：正确通过，被改动或结构不对的一律跳过', () => {
+  const dir = tmp();
+  const good = writeCatalog(path.join(dir, 'ok'), { a: '你好', b: '世界' });
+  assert.equal(loadVerified(path.join(dir, 'ok')).hash, good);
+
+  fs.mkdirSync(path.join(dir, 'tampered'));
+  fs.writeFileSync(path.join(dir, 'tampered', `${good}.json`), JSON.stringify({ a: '你好', b: '被改过' }));
+  assert.equal(loadVerified(path.join(dir, 'tampered')), null);
+
+  const bad = { a: 1 };
+  fs.mkdirSync(path.join(dir, 'nonstring'));
+  fs.writeFileSync(path.join(dir, 'nonstring', `${sha(JSON.stringify(bad))}.json`), JSON.stringify(bad));
+  assert.equal(loadVerified(path.join(dir, 'nonstring')), null);
+  assert.equal(loadVerified(path.join(dir, 'does-not-exist')), null);
+});
+
+test('译文校验：locale 只接受白名单，防止路径拼接', () => {
+  assert.equal(checkLocale('zh-Hans'), 'zh-Hans');
+  assert.throws(() => checkLocale('../x'));
+  assert.throws(() => checkLocale('en-US'));
+});
+
+test('asar：按路径读取、列目录、校验失败时报错', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'a.asar');
+  makeAsar(file, { 'resources/i18n/zh-Hans.json': '{"x":"壳层"}', 'resources/i18n/zh-Hant.json': '{}' });
+  assert.equal(readAsarFile(file, 'resources/i18n/zh-Hans.json').toString('utf8'), '{"x":"壳层"}');
+  assert.deepEqual(listAsarDir(file, 'resources/i18n').sort(), ['zh-Hans.json', 'zh-Hant.json']);
+  assert.throws(() => readAsarFile(file, 'resources/i18n/nope.json'));
+
+  const raw = fs.readFileSync(file);
+  raw[raw.length - 5] ^= 0xff; // 破坏数据区
+  fs.writeFileSync(file, raw);
+  assert.throws(() => readAsarFile(file, 'resources/i18n/zh-Hant.json').length && readAsarFile(file, 'resources/i18n/zh-Hans.json'), /校验失败|asar/);
+});
+
+test('生成回包：壳层译文并入基础译文且冲突以壳层为准，动态译文原样', () => {
+  const dir = tmp();
+  writeCatalog(path.join(dir, 'catalogs', 'zh-Hans', 'base'), { only: '基础', both: '基础版' });
+  writeCatalog(path.join(dir, 'catalogs', 'zh-Hans', 'dynamic'), { d: '动态' });
+  const pkg = path.join(dir, 'Claude_1.0.0.0_x64__x');
+  fs.mkdirSync(path.join(pkg, 'app', 'resources'), { recursive: true });
+  makeAsar(path.join(pkg, 'app', 'resources', 'app.asar'), { 'resources/i18n/zh-Hans.json': JSON.stringify({ both: '壳层版', shell: '壳层' }) });
+
+  const out = buildResponses({ directory: dir, locale: 'zh-Hans', packageDir: pkg });
+  assert.deepEqual(JSON.parse(out.base), { only: '基础', both: '壳层版', shell: '壳层' });
+  assert.deepEqual(JSON.parse(out.dynamic), { d: '动态' });
+  assert.equal(out.info.shellKeys, 2);
+  assert.equal(out.info.baseKeys, 3);
+});
+
+test('同步：从旧缓存复制已校验的译文，重复同步不再复制', () => {
+  const dir = tmp();
+  const result = syncCatalogs({ directory: dir, locale: 'zh-Hans' });
+  for (const kind of ['base', 'dynamic']) assert.ok(['copied', 'unchanged', 'missing'].includes(result[kind].action));
+  if (result.base.action === 'copied') {
+    assert.equal(syncCatalogs({ directory: dir, locale: 'zh-Hans' }).base.action, 'unchanged');
+    assert.equal(loadVerified(path.join(dir, 'catalogs', 'zh-Hans', 'base')).hash, result.base.hash);
+  }
+});

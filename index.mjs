@@ -1,0 +1,297 @@
+import path from 'node:path';
+import { stateDirectory } from './lib/paths.mjs';
+import { createLogger } from './lib/log.mjs';
+import { createConfigStore } from './lib/config.mjs';
+import { createConsole } from './lib/console.mjs';
+import { syncCatalogs, buildResponses, findClaudePackage } from './lib/catalog.mjs';
+import { createInjector } from './lib/injector.mjs';
+import { prepareBundle, runInjection } from './lib/automation.mjs';
+import { createSessionPublisher } from './lib/session.mjs';
+import { createAutoApply } from './lib/autoapply.mjs';
+import { closeDevTools, listClaudeMains } from './lib/claude.mjs';
+import * as copyZh from './lib/copy/zh.js';
+
+// magpie 插件工厂：只做界面汉化，不碰网关、不启代理、不翻译思考内容。
+// 约定：
+// - 宿主进程的 stdout 可能承载协议，所以任何情况下都不写 console，只写文件日志。
+// - 会改动配置/操作窗口的动作都必须带 confirm，且 confirm 等于动作名。
+// - 本插件不写 Claude 的网关配置，禁用/卸载后 Claude Code 一直可用原来的网关。
+export async function ClaudeZhPlus(input = {}, options = {}) {
+  const directory = stateDirectory(options);
+  const log = createLogger(directory);
+  const store = createConfigStore(directory, options);
+  const getConfig = () => store.get();
+  const autoApply = createAutoApply({ directory, getConfig, log, findPackage: findClaudePackage, prepare: prepareBundle, inject: runInjection });
+
+  let uiLastError = null;
+  let uiInfo = null;
+  let injector = null;
+  const hosted = typeof input.directory === 'string' && path.isAbsolute(input.directory);
+
+  function refreshUi() {
+    try {
+      const config = getConfig();
+      if (!config.ui.enabled) return { enabled: false };
+      const packageDir = findClaudePackage();
+      const built = buildResponses({ directory, locale: config.ui.locale, packageDir });
+      uiInfo = { ...built.info, packageDir, debugPort: config.ui.debugPort };
+      uiLastError = null;
+      return uiInfo;
+    } catch (error) {
+      uiLastError = error.message;
+      log('ui-prepare-failed', uiLastError);
+      return { enabled: true, error: uiLastError };
+    }
+  }
+
+  function syncAutoApply() {
+    if (!hosted) return;
+    const { ui } = getConfig();
+    if (ui.enabled && ui.autoApply) autoApply.start(); else autoApply.stop();
+  }
+
+  function snapshot() {
+    const config = getConfig();
+    return {
+      version: '0.3.0',
+      hosted,
+      stateDirectory: directory,
+      ui: {
+        enabled: config.ui.enabled,
+        autoApply: config.ui.autoApply,
+        locale: config.ui.locale,
+        debugPort: config.ui.debugPort,
+        info: uiInfo,
+        lastError: uiLastError,
+        injector: injector?.status() ?? null,
+        auto: autoApply.status()
+      },
+      copy: copyZh.status(),
+      logFile: log.file
+    };
+  }
+
+  // 用 plus 的译文包构建/重建中文副本。
+  function copyCatalogs() {
+    return copyZh.catalogsFromPlus({
+      stateDirectory: directory,
+      locale: getConfig().ui.locale,
+      findClaudePackage,
+      buildResponses
+    });
+  }
+
+  const text = (value) => JSON.stringify(value, null, 2);
+  const noArgs = { type: 'object', properties: {}, additionalProperties: false };
+
+  async function diagnose() {
+    const config = getConfig();
+    const checks = [];
+    const add = (id, name, level, detail, fix) => checks.push({ id, name, level, detail, ...(fix ? { fix } : {}) });
+
+    const pkg = findClaudePackage();
+    add('claude', 'Claude 安装', pkg ? 'ok' : 'bad', pkg ?? '没找到 Claude 安装目录');
+    const mains = pkg ? await listClaudeMains(path.join(pkg, 'app', 'Claude.exe')) : [];
+    add('running', 'Claude 运行', mains.length ? 'ok' : 'warn', mains.length ? `${mains.length} 个主进程` : 'Claude 没有在运行，启动后会自动汉化');
+
+    if (!config.ui.enabled) {
+      add('ui', '界面汉化', 'off', '开关已关闭');
+    } else {
+      const info = refreshUi();
+      add('catalog', '中文译文', info.error ? 'bad' : 'ok', info.error ?? `已校验，${info.baseKeys ?? 0} 条词条，可以注入`, info.error ? '点「一键修复」重新同步译文' : undefined);
+      const auto = autoApply.status();
+      if (!config.ui.autoApply) add('guard', '自动汉化守护', 'off', '配置里关闭了自动注入，只能手动应用');
+      else if (!auto.running) add('guard', '自动汉化守护', 'bad', '没有运行，Claude 重启后不会自动汉化', '点「一键修复」或重新打开界面汉化开关');
+      else if (auto.standby) add('guard', '自动汉化守护', 'warn', '另一个进程持有自动汉化锁（可能是旧的 autoload 脚本），本插件处于备用');
+      else add('guard', '自动汉化守护', 'ok', 'Claude 启动后自动注入');
+      if (auto.last) {
+        const ok = auto.last.state === 'Applied';
+        add('last', '最近一次注入', ok ? 'ok' : 'bad', `${auto.last.state}（尝试 ${auto.last.attempts} 次）${auto.last.error ? '：' + auto.last.error : ''}`, ok ? undefined : '点「一键修复」：会先关掉残留的开发者工具窗口再重试');
+      }
+    }
+
+    const count = (level) => checks.filter((c) => c.level === level).length;
+    return { checks, ok: count('ok'), warn: count('warn'), bad: count('bad') };
+  }
+
+  async function repair() {
+    const config = getConfig();
+    const steps = [];
+    const step = (name, ok, detail = '') => steps.push({ name, ok, detail });
+
+    await closeDevTools();
+    step('关闭残留的开发者工具窗口', true);
+
+    if (config.ui.enabled) {
+      let info = refreshUi();
+      if (info.error) {
+        try { syncCatalogs({ directory, locale: config.ui.locale, log }); } catch (error) { log('sync-failed', error.message); }
+        info = refreshUi();
+      }
+      step('准备中文译文', !info.error, info.error ?? (info.baseKeys ? `${info.baseKeys} 条词条` : '已就绪'));
+      syncAutoApply();
+      step('自动汉化守护', !hosted || autoApply.status().running, hosted ? '' : '非宿主模式不启动守护');
+      if (!info.error) {
+        const result = await autoApply.applyNow({ attempts: 3 });
+        step('注入译文', result.state === 'Applied', result.state + (result.error ? '：' + result.error : ''));
+      }
+    }
+    return { steps, note: '本插件只处理界面汉化，不改动网关配置，也不需要重启 Claude 才能恢复网络。' };
+  }
+
+  const confirmed = (value, name) => {
+    if (value !== name) throw new Error(`需要用户确认：请把 confirm 设为 "${name}"`);
+  };
+
+  const tools = {
+    claude_zh_plus_status: {
+      description: '查看 Claude 中文界面插件的状态：界面汉化、自动注入守护与最近一次注入结果。只读；本插件不启代理、不改网关。',
+      args: noArgs,
+      execute: async () => text(snapshot())
+    },
+    claude_zh_plus_toggle: {
+      description: '一键开关界面汉化：开启后立即注入并随 Claude 启动自动注入，关闭后停止自动注入。需先征得用户同意，并把 confirm 设为 "toggle"。',
+      args: { type: 'object', properties: { on: { type: 'boolean' }, confirm: { type: 'string' } }, required: ['on'], additionalProperties: false },
+      execute: async ({ on, confirm }) => {
+        confirmed(confirm, 'toggle');
+        if (typeof on !== 'boolean') throw new Error('on 必须是 true 或 false');
+        store.patch({ ui: { enabled: on } });
+        syncAutoApply();
+        if (!on) {
+          uiInfo = null;
+          uiLastError = null;
+          return text({ on, note: '界面汉化已关闭，自动注入已停止；已经注入的窗口重启 Claude 后恢复英文' });
+        }
+        const info = refreshUi();
+        if (info.error) throw new Error(`译文还没准备好：${info.error}。到「诊断」点一键修复。`);
+        autoApply.applyNow({ attempts: 3 }).catch((error) => log('inject-error', 'toggle', error?.message ?? String(error)));
+        return text({ on, note: '界面汉化已开启，正在向当前 Claude 窗口注入；之后每次启动 Claude 都会自动汉化' });
+      }
+    },
+    claude_zh_plus_diagnose: {
+      description: '诊断各环节：Claude 安装与运行、中文译文、自动注入守护与最近一次注入结果。只读。',
+      args: noArgs,
+      execute: async () => text(await diagnose())
+    },
+    claude_zh_plus_repair: {
+      description: '一键修复：关闭残留的开发者工具窗口、重新准备译文并注入。只处理界面汉化，不改动网关配置、不启动代理。会短暂操作 Claude 窗口，需先征得用户同意，并把 confirm 设为 "repair"。',
+      args: { type: 'object', properties: { confirm: { type: 'string' } }, additionalProperties: false },
+      execute: async ({ confirm } = {}) => {
+        confirmed(confirm, 'repair');
+        return text(await repair());
+      }
+    },
+    claude_zh_plus_ui: {
+      description: '管理界面汉化：sync 从已校验的译文缓存复制中文；prepare 校验并准备回包；apply 立即向当前 Claude 窗口注入译文（会先关掉残留的开发者工具窗口，会短暂操作窗口，需要用户确认）；status 查看状态。CDP attach/detach 为高级选项，商店版 Claude 通常不支持调试端口。',
+      args: {
+        type: 'object',
+        properties: { action: { type: 'string', enum: ['sync', 'prepare', 'apply', 'attach', 'status', 'detach'] }, confirm: { type: 'string' } },
+        required: ['action'],
+        additionalProperties: false
+      },
+      execute: async ({ action, confirm }) => {
+        const config = getConfig();
+        if (action === 'sync') return text(syncCatalogs({ directory, locale: config.ui.locale, log }));
+        if (action === 'prepare') return text(refreshUi());
+        if (action === 'detach') { injector?.detach(); injector = null; return text({ attached: false }); }
+        if (action === 'apply') {
+          confirmed(confirm, 'apply');
+          if (!config.ui.enabled) throw new Error('ui.enabled 为 false；先打开界面汉化开关');
+          const info = refreshUi();
+          if (info.error) throw new Error(info.error);
+          const result = await autoApply.applyNow({ attempts: 3 });
+          return text({ ...result, info: uiInfo });
+        }
+        if (action === 'attach') {
+          if (!config.ui.enabled) throw new Error('ui.enabled 为 false；先打开界面汉化开关');
+          const info = refreshUi();
+          if (info.error) throw new Error(info.error);
+          if (injector) injector.detach();
+          injector = createInjector({
+            locale: config.ui.locale,
+            log,
+            getResponses: () => buildResponses({ directory, locale: config.ui.locale, packageDir: findClaudePackage() })
+          });
+          const endpoint = `http://127.0.0.1:${config.ui.debugPort}/json/version`;
+          try {
+            const version = await (await fetch(endpoint, { signal: AbortSignal.timeout(5000) })).json();
+            if (!version.webSocketDebuggerUrl) throw new Error('调试端口没有 webSocketDebuggerUrl');
+            await injector.attach(version.webSocketDebuggerUrl);
+            return text({ attached: true, endpoint, info });
+          } catch (error) {
+            injector.detach();
+            injector = null;
+            throw new Error(`连不上调试端口 ${config.ui.debugPort}：${error.message}。需要用 --remote-debugging-port 启动 Claude 才会生效。`);
+          }
+        }
+        return text({ enabled: config.ui.enabled, locale: config.ui.locale, info: uiInfo, lastError: uiLastError, injector: injector?.status() ?? null, auto: autoApply.status() });
+      }
+    },
+    claude_zh_plus_copy: {
+      description: '中文副本模式：build 用 plus 的完整译文包复制并重建一份中文 Claude 副本（不改官方安装、不碰网关），launch 启动副本，remove 删除副本，status 查看状态。build/remove 会短暂关闭正在运行的 Claude，需要用户确认并把 confirm 设为动作名。',
+      args: { type: 'object', properties: { action: { type: 'string', enum: ['status', 'build', 'launch', 'remove'] }, confirm: { type: 'string' } }, required: ['action'], additionalProperties: false },
+      execute: async ({ action, confirm }) => {
+        if (action === 'status') return text(copyZh.status());
+        if (action !== 'launch') confirmed(confirm, action);  // 启动副本是安全操作，不需要确认
+        if (action === 'build') {
+          autoApply.stop();
+          await closeDevTools();
+          const result = copyZh.apply({ catalogs: copyCatalogs(), force: true, log: (...p) => log('copy', ...p) });
+          return text({ action, ...result });
+        }
+        if (action === 'launch') {
+          const exe = copyZh.launch();
+          return text({ action, exe, note: '中文副本已启动；这是独立入口，配置和会话与官方版共用。' });
+        }
+        if (action === 'remove') {
+          autoApply.stop();
+          const root = copyZh.remove();
+          return text({ action, removed: root });
+        }
+        throw new Error('action 只能是 status/build/launch/remove');
+      }
+    },
+    claude_zh_plus_config: {
+      description: '读取或修改插件配置（自动注入开关、界面语言、调试端口）。不传 patch 则只读；修改会先校验，不合法直接报错。本插件不管理代理或网关。',
+      args: { type: 'object', properties: { patch: { type: 'object' } }, additionalProperties: false },
+      execute: async ({ patch } = {}) => {
+        if (patch && Object.keys(patch).length) { store.patch(patch); syncAutoApply(); }
+        return text(getConfig());
+      }
+    },
+    claude_zh_plus_logs: {
+      description: '查看插件最近的日志行（内存环形缓冲），用于排查注入失败。',
+      args: { type: 'object', properties: { count: { type: 'integer', minimum: 1, maximum: 300 } }, additionalProperties: false },
+      execute: async ({ count = 80 } = {}) => log.tail(count).join('\n') || '(暂无日志)'
+    }
+  };
+
+  // 宿主加载即按配置启动自动注入守护（副本模式下也保留，方便随时切回官方入口）。
+  syncAutoApply();
+
+  const dashboard = createConsole({ tools, log, embed: hosted });
+  const session = createSessionPublisher(options.sessionDirectory);
+
+  async function openDashboard() {
+    const url = await dashboard.start();
+    if (hosted) session.publish(url);
+    return url;
+  }
+  if (hosted) await openDashboard().catch((error) => log('console-autostart-failed', error?.message ?? String(error)));
+
+  return {
+    tool: {
+      ...tools,
+      claude_zh_plus_console: {
+        description: '打开或关闭本机控制台（只监听 127.0.0.1 的网页）。open 返回带一次性令牌的地址，用浏览器打开；令牌随控制台重启而变，不要转发给别人。',
+        args: { type: 'object', properties: { action: { type: 'string', enum: ['open', 'stop'] } }, additionalProperties: false },
+        execute: async ({ action = 'open' } = {}) => {
+          if (action === 'stop') { session.retire(); autoApply.stop(); await dashboard.stop(); return text({ running: false }); }
+          const url = await openDashboard();
+          syncAutoApply();
+          return text({ running: true, url, note: '用浏览器打开这个地址；令牌只在此地址里，页面会把它从地址栏抹掉。' });
+        }
+      }
+    }
+  };
+}

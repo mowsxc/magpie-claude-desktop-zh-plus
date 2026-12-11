@@ -1,0 +1,43 @@
+{
+  "name": "magpie-claude-desktop-zh-plus",
+  "version": "0.3.0",
+  "description": "Claude Desktop 中文汉化 magpie 插件：注入模式与中文副本模式，不改网关配置",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test --test-timeout=90000 test/*.mjs",
+    "check": "node --check index.mjs && node --check ui/app.js"
+  },
+  "files": [
+    "index.mjs",
+    "lib",
+    "page",
+    "scripts",
+    "integrations/windows-runtime",
+    "ui",
+    "README.md",
+    "LICENSE.zh-upstream"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "claude",
+    "zh-CN",
+    "i18n",
+    "electron",
+    "asar"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "page": {
+      "title": "Claude 中文",
+      "file": "page/index.html",
+      "icon": "page/icon.png"
+    },
+    "permissions": []
+  }
+}
