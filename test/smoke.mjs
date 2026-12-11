@@ -25,7 +25,7 @@ test('工具表与界面配置', async () => {
     ]);
 
     const status = JSON.parse(await api.tool.claude_zh_plus_status.execute({}));
-    assert.equal(status.version, '0.3.2');
+    assert.equal(status.version, '0.3.3');
     assert.equal(status.ui.enabled, true);
     assert.equal(status.ui.autoApply, false);
     assert.deepEqual(Object.keys(status), ['version', 'hosted', 'stateDirectory', 'ui', 'copy', 'logFile']);

@@ -48,7 +48,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   function snapshot() {
     const config = getConfig();
     return {
-      version: '0.3.2',
+      version: '0.3.3',
       hosted,
       stateDirectory: directory,
       ui: {
@@ -226,7 +226,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       args: { type: 'object', properties: { action: { type: 'string', enum: ['status', 'build', 'launch', 'remove'] }, confirm: { type: 'string' } }, required: ['action'], additionalProperties: false },
       execute: async ({ action, confirm }) => {
         if (action === 'status') return text(copyZh.status());
-        if (action !== 'launch') confirmed(confirm, action);  // 启动副本是安全操作，不需要确认
+        if (action !== 'launch') confirmed(confirm, action);
         if (action === 'build') {
           autoApply.stop();
           await closeDevTools();

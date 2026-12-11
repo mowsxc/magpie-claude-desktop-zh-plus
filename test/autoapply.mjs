@@ -50,7 +50,7 @@ test('监视器启动时传入已有 Claude 中最晚的启动时刻，重启监
   await until(() => h.calls.length === 1);
   assert.equal(h.calls[0].skipClaudeStartedThrough, isoToTicks('2026-12-10T09:00:00.5000000Z'));
   assert.equal(h.listCount(), 1);
-  h.exits[0]();             // 监视进程意外退出 → 退避后重启（至少 5 秒）
+  h.exits[0]();
   await until(() => h.calls.length === 2);
   assert.equal(h.calls[1].skipClaudeStartedThrough, h.calls[0].skipClaudeStartedThrough);
   assert.equal(h.listCount(), 1);

@@ -17,7 +17,6 @@ function writeCatalog(dir, map) {
   return hash;
 }
 
-// 按 asar 的真实布局构造一个最小包：16 字节头 + JSON 目录 + 数据区。
 function makeAsar(file, files) {
   const tree = { files: {} };
   const chunks = [];
@@ -73,7 +72,7 @@ test('asar：按路径读取、列目录、校验失败时报错', () => {
   assert.throws(() => readAsarFile(file, 'resources/i18n/nope.json'));
 
   const raw = fs.readFileSync(file);
-  raw[raw.length - 5] ^= 0xff; // 破坏数据区
+  raw[raw.length - 5] ^= 0xff;
   fs.writeFileSync(file, raw);
   assert.throws(() => readAsarFile(file, 'resources/i18n/zh-Hant.json').length && readAsarFile(file, 'resources/i18n/zh-Hans.json'), /校验失败|asar/);
 });

@@ -1,7 +1,6 @@
 (async () => {
   const status = document.getElementById('status');
   const retry = document.getElementById('retry');
-  // 保持 magpie 的页面握手：入口页嵌在 magpie 里时，先打招呼。
   const embedded = globalThis.parent && globalThis.parent !== globalThis;
   if (embedded) globalThis.parent.postMessage({ magpie: 1, id: 96001, method: 'hello' }, '*');
 

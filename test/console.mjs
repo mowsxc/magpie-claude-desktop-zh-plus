@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createConsole } from '../lib/console.mjs';
 
-// 用 http.request 才能自定义 Host / Content-Type（fetch 不允许改 Host）。
 function request(url, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const target = new URL(url);
@@ -107,11 +106,9 @@ test('控制台（嵌入模式）：静态页可被 magpie 嵌入，只对 Origi
     assert.equal(call.status, 200);
     assert.equal(call.headers['access-control-allow-origin'], 'null');
 
-    // 令牌仍然必需
     const noToken = await request(base + 'api/tool/echo', { method: 'POST', headers: { ...json, origin: 'null' }, body: '{}' });
     assert.equal(noToken.status, 401);
 
-    // 其他来源一律不放行
     const other = await request(base + 'api/tool/echo', { method: 'OPTIONS', headers: { origin: 'http://evil.example' } });
     assert.equal(other.headers['access-control-allow-origin'], undefined);
   } finally { await dashboard.stop(); }

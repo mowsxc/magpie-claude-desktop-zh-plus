@@ -8,8 +8,6 @@ import { test } from 'node:test';
 import { createInjector } from '../lib/injector.mjs';
 import { connectCdp } from '../lib/cdp.mjs';
 
-// 用真实的 Chromium（Edge 无头模式）验证 CDP 拦截逻辑；没有 Edge 就跳过。
-// 这验证的是协议层的行为，不等于验证了 Claude(Electron) 本身，后者需要在真机上确认。
 const EDGE = [
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   'C:/Program Files/Microsoft/Edge/Application/msedge.exe'
@@ -88,7 +86,6 @@ test('拦截器：已存在的窗口和新窗口都拿到译文，其他请求�
       getResponses: () => ({ base: Buffer.from('{"hello":"你好"}'), dynamic: Buffer.from('{"dyn":"动态"}') })
     });
     await injector.attach(endpoint);
-    // 页面可能先于拦截发过请求，也可能还没发：不管哪种，最终结果必须是译文。
     assert.equal(await until(first, INJECTED), INJECTED, '已存在的窗口应拿到译文');
 
     await probe.send('Target.createTarget', { url: pageUrl });
@@ -108,7 +105,6 @@ test('拦截器：已存在的窗口和新窗口都拿到译文，其他请求�
 });
 
 test('拦截器：取译文失败时请求照常放行，不会被挂住', { skip: !EDGE && '本机没有 Edge' }, async () => {
-  // 这个页面延迟一秒再请求，保证 Fetch.enable 一定先装好；否则 CDP attach 与页面加载会有竞态。
   const delayed = `<!doctype html><meta charset="utf-8"><title>loading</title><script>
 setTimeout(async () => {
   const t = await (await fetch('/i18n/zh-Hans.json?v=1')).text();

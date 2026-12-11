@@ -8,7 +8,6 @@ import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, exeHash } 
 const NEEDLE = '"pt-BR","id-ID"]';
 const REPLACE = '"pt-BR","id-ID","zh-Hans"]';
 
-// 构造一个最小 asar：header + payload，包含一个命中白名单的 JS。
 function makeAsar(file) {
   const js = Buffer.from(`const locales=${NEEDLE};`, 'utf8');
   const header = { files: { assets: { files: { 'shared.js': { size: js.length, offset: '0' } } } } };
@@ -40,7 +39,7 @@ test('副本核心：asar 加中文资源与白名单后偏移有效、头部哈
     add: [{ path: 'i18n/zh-Hans.json', data: zh }],
     patchJs: ['/assets/shared.js']
   });
-  assert.equal(res.added, 2);  // 1 个补丁 JS + 1 个新增 JSON
+  assert.equal(res.added, 2);
   assert.equal(res.patched, 1);
   assert.match(fs.readFileSync(out).toString('utf8'), /zh-Hans/);
 
