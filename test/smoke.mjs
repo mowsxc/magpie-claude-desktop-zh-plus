@@ -25,7 +25,7 @@ test('工具表与界面汉化配置（纯界面插件，无代理/网关/翻译
     ]);
 
     const status = JSON.parse(await api.tool.claude_zh_plus_status.execute({}));
-    assert.equal(status.version, '0.3.0');
+    assert.equal(status.version, '0.3.1');
     assert.equal(status.ui.enabled, true);
     assert.equal(status.ui.autoApply, false);
     assert.equal(status.proxy, undefined, '不再暴露代理状态');
