@@ -15,6 +15,7 @@
   "files": [
     "index.mjs",
     "lib",
+    "catalogs",
     "page",
     "scripts",
     "integrations/windows-runtime",
