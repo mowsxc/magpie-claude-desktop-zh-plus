@@ -1,4 +1,3 @@
-// 控制台前端：纯界面汉化，无代理/网关/翻译。动态内容只用 textContent。
 (() => {
   const KEY = 'claude-zh-plus-console-token';
   const hash = new URLSearchParams(location.hash.slice(1));

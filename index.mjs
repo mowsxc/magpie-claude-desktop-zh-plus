@@ -11,11 +11,6 @@ import { createAutoApply } from './lib/autoapply.mjs';
 import { closeDevTools, listClaudeMains } from './lib/claude.mjs';
 import * as copyZh from './lib/copy/zh.js';
 
-// magpie 插件工厂：只做界面汉化，不碰网关、不启代理、不翻译思考内容。
-// 约定：
-// - 宿主进程的 stdout 可能承载协议，所以任何情况下都不写 console，只写文件日志。
-// - 会改动配置/操作窗口的动作都必须带 confirm，且 confirm 等于动作名。
-// - 本插件不写 Claude 的网关配置，禁用/卸载后 Claude Code 一直可用原来的网关。
 export async function ClaudeZhPlus(input = {}, options = {}) {
   const directory = stateDirectory(options);
   const log = createLogger(directory);
@@ -71,7 +66,6 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     };
   }
 
-  // 用 plus 的译文包构建/重建中文副本。
   function copyCatalogs() {
     return copyZh.catalogsFromPlus({
       stateDirectory: directory,
@@ -266,7 +260,6 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     }
   };
 
-  // 宿主加载即按配置启动自动注入守护（副本模式下也保留，方便随时切回官方入口）。
   syncAutoApply();
 
   const dashboard = createConsole({ tools, log, embed: hosted });
