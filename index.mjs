@@ -48,7 +48,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   function snapshot() {
     const config = getConfig();
     return {
-      version: '0.3.4',
+      version: '0.3.5',
       hosted,
       stateDirectory: directory,
       ui: {
@@ -239,7 +239,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
           return text({ action, ...result });
         }
         if (action === 'launch') {
-          const exe = copyZh.launch();
+          const exe = copyZh.launch(getConfig().ui.locale);
           return text({ action, exe, note: '中文副本已启动；这是独立入口，配置和会话与官方版共用。' });
         }
         if (action === 'remove') {
