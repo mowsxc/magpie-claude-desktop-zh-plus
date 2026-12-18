@@ -30,3 +30,19 @@ test('回执：页面里放出带 id 的 output 元素，并在控制台打印�
   assert.equal(o.textContent, '简体中文已加载');
   assert.equal(appended.length, 1);
 });
+
+test('载荷：已激活同语言时返回 alreadyActive，不抛错', async () => {
+  const { ACTIVATE_SOURCE } = await import('../lib/payload.mjs');
+  const ctx = {
+    location: { protocol: 'app:', host: 'localhost' }
+  };
+  ctx.globalThis = ctx;
+  ctx.claudeChineseRuntime = {
+    status: () => ({ locale: 'zh-Hans', messagesLocale: 'zh-Hans', served: 2, restored: false })
+  };
+  vm.createContext(ctx);
+  const fn = vm.runInContext('(' + ACTIVATE_SOURCE + ')', ctx);
+  const result = await fn({ locale: 'zh-Hans' });
+  assert.equal(result.alreadyActive, true);
+  assert.equal(result.locale, 'zh-Hans');
+});
