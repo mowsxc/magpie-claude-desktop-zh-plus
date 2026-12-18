@@ -48,7 +48,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   function snapshot() {
     const config = getConfig();
     return {
-      version: '0.3.3',
+      version: '0.3.4',
       hosted,
       stateDirectory: directory,
       ui: {
@@ -230,7 +230,12 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
         if (action === 'build') {
           autoApply.stop();
           await closeDevTools();
-          const result = copyZh.apply({ catalogs: copyCatalogs(), force: true, log: (...p) => log('copy', ...p) });
+          let result;
+          try {
+            result = copyZh.apply({ catalogs: copyCatalogs(), force: true, log: (...p) => log('copy', ...p) });
+          } finally {
+            syncAutoApply();
+          }
           return text({ action, ...result });
         }
         if (action === 'launch') {
@@ -239,7 +244,12 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
         }
         if (action === 'remove') {
           autoApply.stop();
-          const root = copyZh.remove();
+          let root;
+          try {
+            root = copyZh.remove();
+          } finally {
+            syncAutoApply();
+          }
           return text({ action, removed: root });
         }
         throw new Error('action 只能是 status/build/launch/remove');
