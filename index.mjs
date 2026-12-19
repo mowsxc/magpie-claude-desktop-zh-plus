@@ -14,9 +14,14 @@ import { closeDevTools, listClaudeMains } from './lib/claude.mjs';
 import * as copyZh from './lib/copy/zh.js';
 
 export function shouldAutoApply(paths, copyRoot) {
-  const root = String(copyRoot).toLowerCase();
-  const copyRunning = paths.some((p) => String(p).toLowerCase().startsWith(root));
-  const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
+  const root = String(copyRoot ?? '').toLowerCase();
+  const list = Array.isArray(paths)
+    ? paths
+    : typeof paths === 'string'
+      ? paths.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+      : [];
+  const copyRunning = list.some((p) => String(p).toLowerCase().startsWith(root));
+  const officialRunning = list.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
   return !(copyRunning && !officialRunning);
 }
 
@@ -91,7 +96,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   function snapshot() {
     const config = getConfig();
     return {
-      version: '0.4.4',
+      version: '0.4.5',
       hosted,
       stateDirectory: directory,
       ui: {

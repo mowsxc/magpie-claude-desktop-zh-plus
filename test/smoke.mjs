@@ -25,7 +25,7 @@ test('工具表与界面配置', async () => {
     ]);
 
     const status = JSON.parse(await api.tool.claude_zh_plus_status.execute({}));
-    assert.equal(status.version, '0.4.4');
+    assert.equal(status.version, '0.4.5');
     assert.equal(status.ui.enabled, true);
     assert.equal(status.ui.autoApply, false);
     assert.deepEqual(Object.keys(status), ['version', 'hosted', 'stateDirectory', 'ui', 'copy', 'logFile']);
@@ -57,4 +57,13 @@ test('运行副本时不启动注入守护', async () => {
   assert.equal(shouldAutoApply([official], 'C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app'), true);
   assert.equal(shouldAutoApply([copy, official], 'C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app'), true);
   assert.equal(shouldAutoApply([], 'C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app'), true);
+});
+
+test('运行模式判断容忍非数组输入', async () => {
+  const { shouldAutoApply } = await import('../index.mjs');
+  const root = 'C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app';
+  assert.equal(shouldAutoApply(undefined, root), true);
+  assert.equal(shouldAutoApply(null, root), true);
+  assert.equal(shouldAutoApply('C:\\Program Files\\WindowsApps\\Claude_19_x64__x\\app\\Claude.exe\n', root), true);
+  assert.equal(shouldAutoApply('C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app\\claude.exe\n', root), false);
 });
