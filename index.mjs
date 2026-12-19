@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { stateDirectory } from './lib/paths.mjs';
 import { createLogger } from './lib/log.mjs';
@@ -45,10 +46,34 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     if (ui.enabled && ui.autoApply) autoApply.start(); else autoApply.stop();
   }
 
+  async function autoRebuildCopy() {
+    if (!hosted) return;
+    let state;
+    try { state = copyZh.status(); } catch { return; }
+    if (!state.stale || !state.copy.exists || !state.install?.package) return;
+    const markerFile = path.join(directory, 'copy-autobuild.json');
+    let marker;
+    try { marker = JSON.parse(fs.readFileSync(markerFile, 'utf8')); } catch { marker = null; }
+    if (marker?.package === state.install.package) return;
+    autoApply.stop();
+    await closeDevTools();
+    try {
+      const result = copyZh.apply({ catalogs: copyCatalogs(), force: true, log: (...p) => log('copy-autobuild', ...p) });
+      log('copy-autobuild-done', state.install.package, result.headerHash ?? '');
+      fs.writeFileSync(markerFile, JSON.stringify({ package: state.install.package, at: Date.now() }));
+    } catch (error) {
+      log('copy-autobuild-failed', error?.message ?? String(error));
+    } finally {
+      syncAutoApply();
+    }
+  }
+  const autoRebuildTimer = setTimeout(() => { autoRebuildCopy().catch((error) => log('copy-autobuild-error', error?.message ?? String(error))); }, 4000);
+  autoRebuildTimer.unref?.();
+
   function snapshot() {
     const config = getConfig();
     return {
-      version: '0.3.6',
+      version: '0.3.7',
       hosted,
       stateDirectory: directory,
       ui: {
