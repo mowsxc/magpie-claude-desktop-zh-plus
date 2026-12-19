@@ -771,7 +771,14 @@ public static class RuntimeConsoleBridge {
         // terminate this process before it can read the final JSON result.
         Console.Error.WriteLine("CLAUDE_ZH_SUBMITTING");
         Console.Error.Flush();
-        focusStage="BeforeExecute"; foregroundIsDevTools=GetForegroundWindow()==handle; promptHasFocus=Same(prompt,AutomationElement.FocusedElement);
+        focusStage="BeforeExecute"; foregroundIsDevTools=GetForegroundWindow()==handle;
+        promptHasFocus=false;
+        for(int focusRetry=0;focusRetry<10;focusRetry++){
+            try{ promptHasFocus=Same(prompt,AutomationElement.FocusedElement); }
+            catch(ElementNotAvailableException){ Thread.Sleep(100); continue; }
+            if(promptHasFocus)break;
+            Thread.Sleep(100);
+        }
         if(!foregroundIsDevTools || !promptHasFocus)return "FocusChangedBeforeExecute";
         scriptSubmitted=true;
         submittedTools=handle;
