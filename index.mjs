@@ -73,7 +73,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   function snapshot() {
     const config = getConfig();
     return {
-      version: '0.3.7',
+      version: '0.3.8',
       hosted,
       stateDirectory: directory,
       ui: {
