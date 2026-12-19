@@ -85,7 +85,7 @@ test('生成回包：壳层译文并入基础译文且冲突以壳层为准，�
   fs.mkdirSync(path.join(pkg, 'app', 'resources'), { recursive: true });
   makeAsar(path.join(pkg, 'app', 'resources', 'app.asar'), { 'resources/i18n/zh-Hans.json': JSON.stringify({ both: '壳层版', shell: '壳层' }) });
 
-  const out = buildResponses({ directory: dir, locale: 'zh-Hans', packageDir: pkg });
+  const out = buildResponses({ directory: dir, locale: 'zh-Hans', packageDir: pkg, bundledDirectory: path.join(dir, 'no-bundled') });
   assert.deepEqual(JSON.parse(out.base), { only: '基础', both: '壳层版', shell: '壳层' });
   assert.deepEqual(JSON.parse(out.dynamic), { d: '动态' });
   assert.equal(out.info.shellKeys, 2);
