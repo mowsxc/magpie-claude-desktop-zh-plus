@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { stateDirectory } from './lib/paths.mjs';
 import { createLogger } from './lib/log.mjs';
 import { createConfigStore } from './lib/config.mjs';
@@ -11,6 +12,13 @@ import { createSessionPublisher } from './lib/session.mjs';
 import { createAutoApply } from './lib/autoapply.mjs';
 import { closeDevTools, listClaudeMains } from './lib/claude.mjs';
 import * as copyZh from './lib/copy/zh.js';
+
+export function shouldAutoApply(paths, copyRoot) {
+  const root = String(copyRoot).toLowerCase();
+  const copyRunning = paths.some((p) => String(p).toLowerCase().startsWith(root));
+  const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
+  return !(copyRunning && !officialRunning);
+}
 
 export async function ClaudeZhPlus(input = {}, options = {}) {
   const directory = stateDirectory(options);
@@ -40,10 +48,20 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     }
   }
 
+  function runningClaudePaths() {
+    try {
+      const script = "$ErrorActionPreference='SilentlyContinue'; $all=@(Get-CimInstance Win32_Process -Filter \"Name='Claude.exe'\" | Where-Object { $_.ExecutablePath }); $ids=@($all | ForEach-Object { $_.ProcessId }); $all | Where-Object { $ids -notcontains $_.ParentProcessId } | ForEach-Object { $_.ExecutablePath }";
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+      return String(out).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    } catch { return []; }
+  }
+
   function syncAutoApply() {
     if (!hosted) return;
     const { ui } = getConfig();
-    if (ui.enabled && ui.autoApply) autoApply.start(); else autoApply.stop();
+    if (!ui.enabled || !ui.autoApply) { autoApply.stop(); return; }
+    if (shouldAutoApply(runningClaudePaths(), copyZh.patchedApp())) autoApply.start();
+    else autoApply.stop();
   }
 
   async function autoRebuildCopy() {
@@ -73,7 +91,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   function snapshot() {
     const config = getConfig();
     return {
-      version: '0.4.3',
+      version: '0.4.4',
       hosted,
       stateDirectory: directory,
       ui: {
