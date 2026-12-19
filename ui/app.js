@@ -136,6 +136,8 @@
     renderRows($('ui-info'), [
       ['语言', LOCALES[ui.locale] ?? ui.locale],
       ['译文', ui.info ? `${ui.info.baseKeys ?? 0} 条` : '未准备'],
+      ['包版本', ui.info?.catalogPluginVersion ?? '—'],
+      ['包哈希', ui.info?.baseHash ? ui.info.baseHash.slice(0, 12) : '—'],
       ['最近注入', last ? last.state : '—']
     ]);
   }

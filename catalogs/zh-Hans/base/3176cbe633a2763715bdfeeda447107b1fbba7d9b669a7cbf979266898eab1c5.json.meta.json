@@ -4,5 +4,6 @@
   "sha256": "3176cbe633a2763715bdfeeda447107b1fbba7d9b669a7cbf979266898eab1c5",
   "importedAt": "2026-12-19T06:41:18.334Z",
   "keys": 64602,
-  "source": "user-import-complete"
+  "source": "user-import-complete",
+  "pluginVersion": "0.4.2"
 }

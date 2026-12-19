@@ -73,7 +73,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   function snapshot() {
     const config = getConfig();
     return {
-      version: '0.4.1',
+      version: '0.4.2',
       hosted,
       stateDirectory: directory,
       ui: {
@@ -117,7 +117,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       add('ui', '界面汉化', 'off', '开关已关闭');
     } else {
       const info = refreshUi();
-      add('catalog', '中文译文', info.error ? 'bad' : 'ok', info.error ?? `已校验，${info.baseKeys ?? 0} 条词条，可以注入`, info.error ? '点「一键修复」重新同步译文' : undefined);
+      add('catalog', '中文译文', info.error ? 'bad' : 'ok', info.error ?? `已校验，${info.baseKeys ?? 0} 条词条，包版本 ${info.catalogPluginVersion ?? '未标注'}，哈希 ${info.baseHash?.slice(0, 12) ?? '—'}`, info.error ? '点「一键修复」重新同步译文' : undefined);
       const auto = autoApply.status();
       if (!config.ui.autoApply) add('guard', '自动汉化守护', 'off', '配置里关闭了自动注入，只能手动应用');
       else if (!auto.running) add('guard', '自动汉化守护', 'bad', '没有运行，Claude 重启后不会自动汉化', '点「一键修复」或重新打开界面汉化开关');

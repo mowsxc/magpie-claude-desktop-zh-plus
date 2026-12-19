@@ -101,3 +101,15 @@ test('同步：从旧缓存复制已校验的译文，重复同步不再复制',
     assert.equal(loadVerified(path.join(dir, 'catalogs', 'zh-Hans', 'base')).hash, result.base.hash);
   }
 });
+
+test('译文包：pluginVersion 与插件版本不符时跳过', () => {
+  const dir = tmp();
+  const map = { a: '你好' };
+  const hash = sha(JSON.stringify(map));
+  const file = path.join(dir, `${hash}.json`);
+  fs.writeFileSync(file, JSON.stringify(map));
+  fs.writeFileSync(`${file}.meta.json`, JSON.stringify({ pluginVersion: '0.0.0' }));
+  assert.equal(loadVerified(dir), null);
+  fs.unlinkSync(`${file}.meta.json`);
+  assert.equal(loadVerified(dir).hash, hash);
+});
