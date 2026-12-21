@@ -38,6 +38,7 @@ h2 { font-size: 15px; font-weight: 650; margin: 0; }
 
 .mode-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
 .mode { display: flex; flex-direction: column; min-width: 0; max-width: 100%; padding: 18px; border: 1px solid var(--line); border-radius: var(--r); background: var(--card); }
+.mode.active { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
 .mode-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 10px; margin-bottom: 12px; }
 .mode-ico { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--soft); font-size: 16px; }
 .mode-head h2 { font-size: 16px; }
@@ -47,6 +48,11 @@ h2 { font-size: 15px; font-weight: 650; margin: 0; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 13px; cursor: pointer; }
 .subtle { margin-left: auto; }
 .overall { display: block; margin: 12px 2px 0; color: var(--muted); font-size: 12.5px; min-height: 20px; }
+.overall[data-action]:not([data-action=""]) { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.overall.warn { color: var(--warn); }
+.overall.bad { color: var(--bad); }
+.overall.ok { color: var(--ok); }
+.overall[data-action]:not([data-action=""]):hover { color: var(--accent); }
 
 .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; background: var(--soft); font-size: 12px; white-space: nowrap; }
 .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
@@ -96,6 +102,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .check-name { font-weight: 600; }
 .check-detail { color: var(--muted); overflow-wrap: anywhere; }
 .check-fix { color: var(--accent); font-size: 12px; margin-top: 2px; }
+button.fix { height: 20px; line-height: 18px; padding: 0 6px; min-width: 0; font-size: 12px; vertical-align: middle; }
 .callout { margin-top: 10px; padding: 10px 12px; border-radius: 9px; border-left: 3px solid var(--warn); background: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
 .callout.bad { border-left-color: var(--bad); }
 .callout.ok { border-left-color: var(--ok); }

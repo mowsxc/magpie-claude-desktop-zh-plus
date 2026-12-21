@@ -1,0 +1,34 @@
+# 项目笔记
+
+## 2026-12-21 功能增强与智能化
+
+### P0：桥接程序在 .NET Framework 4 下编译失败（上一轮 0.5.2 引入）
+- 现象：注入看守每 60 秒报 `Runtime console adapter compilation failed.`，注入完全失效。
+- 根因：`integrations/windows-runtime/RuntimeConsoleBridge.cs` 的"文件选择框去重"用了 C# 元组语法
+  `HashSet<(IntPtr handle,long started)>`，而编译用的是 `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
+  （C# 5，不支持元组，C# 7 才引入）。上一轮只做了 Node 测试，没有真正编译桥接程序，漏掉了。
+- 修复：改成 .NET 4 兼容的 `struct DialogKey` + `KeyOf(IntPtr)`，统一所有调用点
+  （`SelectCatalog` 签名、`prior.Contains`、`prior.handle`、自测构造）。
+- 防护：新增 `test/bridge-compile.mjs`，用真实 csc.exe 编译并跑 `--self-test`，同时断言两份桥接源码字节一致。
+- 教训：**改了 C# 桥接必须真实编译**，Node 测试覆盖不到它。
+
+### 看守进程竞争与重复注入
+- 根因 1：`test-runtime-autoload.ps1` 抢锁循环条件是 `$ParentProcessId`，但 `startWatcher` 只传 `HostProcessId`，
+  导致 host-bound 看守第一次拿不到锁直接抛 "already owns"，不等待。
+  修复：条件改为 `($ParentProcessId -or $HostProcessId)`。
+- 根因 2：`$seen.IntersectWith($present)` 在窗口句柄短暂消失时清除记录，导致同一窗口 20 秒后重复注入。
+  修复：新增 `$appliedAt` 时间戳表，`Applied` 后 60 秒内抑制同窗口重复注入，并定期清理过期项。
+- 附带：host-bound 看守 deadline 是 `MaxValue`，原来仍打印 "for N seconds"，改为 "while plugin host and options are current"。
+
+### 智能化增强
+- 后端 `snapshot()` 新增 `suggestion`（level/text/action），按优先级给出建议动作：注入失败→副本 stale→守护异常→未启用。
+- 诊断文案按 `autoApply` 分支，关闭时不再误说"启动后会自动汉化"。
+- UI：`activeMode` 高亮当前模式卡片；已注入且守护运行时禁用"立即注入"；副本 stale 强制 warn；
+  诊断建议渲染成可点按钮；suggestion 可点直达对应操作；诊断页超过 30 秒自动刷新。
+- action→按钮映射放前端 `ACTION_TARGET`/`FIX_TARGET`（语义动作 repair ↔ 按钮 id diag-repair）。
+- 测试：`test/watchdog.mjs`、`test/ui-contract.mjs`、`test/bridge-compile.mjs`、`test/ui-render.mjs`（最小 DOM stub 真实执行 app.js，验证按钮禁用/高亮/suggestion/stale）。全量 50/50 通过。
+- 浏览器实测受限于后台分类器超时（mcp__Claude_Browser__preview_start 不可用），改用 DOM stub 实测替代；后端 suggestion 已用真实 API 调用验证返回正确。
+
+### 约定
+- 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
+- 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

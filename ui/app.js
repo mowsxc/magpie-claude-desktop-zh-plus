@@ -102,6 +102,7 @@
   }
 
   let lastDiag = null;
+  let lastDiagAt = 0;
   let tab = 'home';
 
   function showTab(name, skipAuto = false) {
@@ -110,7 +111,7 @@
     for (const panel of document.querySelectorAll('[data-panel]')) panel.hidden = panel.dataset.panel !== name;
     if (skipAuto) return;
     if (name === 'logs') guard(refreshLogs)();
-    if (name === 'diag' && !lastDiag) guard(runDiagnose)();
+    if (name === 'diag' && (!lastDiag || Date.now() - lastDiagAt > 30000)) guard(runDiagnose)();
     if (name === 'adv') guard(refreshConfig)();
   }
   for (const button of document.querySelectorAll('[data-tab]')) button.addEventListener('click', () => showTab(button.dataset.tab));
@@ -129,7 +130,11 @@
       else { kind = auto.level ?? 'idle'; label = auto.label ?? '未运行'; }
     }
     setBadge($('ui-badge'), kind, label);
-    $('ui-apply').hidden = !ui.enabled;
+    const apply = $('ui-apply');
+    const alreadyApplied = last?.state === 'Applied' && auto.running && !auto.standby;
+    apply.hidden = !ui.enabled;
+    apply.disabled = !!alreadyApplied;
+    apply.textContent = alreadyApplied ? '已注入' : '立即注入';
     renderRows($('inject-info'), [
       ['最近注入', last ? last.state + (last.error ? ' · ' + last.error : '') : '—'],
       ['守护', !ui.enabled ? '关' : auto.standby ? '待命（其他宿主）' : auto.running ? '运行中' : '未运行'],
@@ -170,6 +175,7 @@
     })();
   }));
 
+  const FIX_TARGET = { 'version': 'copy-build', 'update': 'copy-build', 'guard': 'diag-repair', 'last': 'diag-repair', 'ui': 'diag-repair' };
   function renderDiag(result) {
     const list = $('diag-list');
     list.replaceChildren();
@@ -179,13 +185,28 @@
       row.append(h('span', 'check-name', check.name));
       const detail = h('div');
       detail.append(h('div', 'check-detail', check.detail ?? ''));
-      if (check.fix) detail.append(h('div', 'check-fix', '建议：' + check.fix));
+      if (check.fix) {
+        const fix = h('div', 'check-fix');
+        fix.append(document.createTextNode('建议：' + check.fix + ' '));
+        const targetId = FIX_TARGET[check.id];
+        if (targetId && $(targetId)) {
+          const action = h('button', 'link fix', '去处理');
+          action.type = 'button';
+          action.addEventListener('click', () => {
+            const target = $(targetId);
+            showTab(targetId === 'copy-build' ? 'home' : 'diag', true);
+            target.click();
+          });
+          fix.append(action);
+        }
+        detail.append(fix);
+      }
       row.append(detail);
       list.append(row);
     }
     $('diag-summary').textContent = '正常 ' + result.ok + ' · 注意 ' + result.warn + ' · 异常 ' + result.bad;
   }
-  async function runDiagnose() { lastDiag = await callJson('claude_zh_plus_diagnose'); renderDiag(lastDiag); }
+  async function runDiagnose() { lastDiag = await callJson('claude_zh_plus_diagnose'); lastDiagAt = Date.now(); renderDiag(lastDiag); }
   function showRepair(result) {
     const box = $('repair-result');
     box.replaceChildren();
@@ -227,7 +248,8 @@
   function renderCopy(status) {
     const copy = status.copy ?? {};
     const c = copy.copy ?? {};
-    setBadge($('copy-badge'), copy.level ?? 'idle', copy.label ?? '读取中');
+    const badgeKind = copy.stale ? 'warn' : copy.level ?? 'idle';
+    setBadge($('copy-badge'), badgeKind, copy.stale ? '需重建' : copy.label ?? '读取中');
     renderRows($('copy-info'), [
       ['译文', c.exists ? `${copy.catalogs?.keys ?? 0} 条` : '—'],
       ['版本', copy.stale ? `官方已更新，副本为 ${c.version ?? '旧版'}` : (c.version ?? '—')]
@@ -240,12 +262,29 @@
     $('version').textContent = '版本 ' + status.version;
     $('log-file').textContent = status.logFile ?? '';
     renderUi(status);
-    const copyState = renderCopy(status);
-    const injectState = status.ui?.enabled ? kind : null;
+    renderCopy(status);
+    for (const id of ['mode-copy', 'mode-inject']) $(id).classList.toggle('active', status.activeMode === (id === 'mode-copy' ? 'copy' : 'inject'));
     const overall = $('overall');
-    const label = (s) => s === 'ok' ? '已就绪' : s === 'warn' ? '需处理' : s === 'bad' ? '失败' : '未启用';
-    overall.textContent = `副本模式：${label(copyState)} · 注入模式：${label(injectState)}`;
+    const suggestion = status.suggestion;
+    if (suggestion) {
+      overall.textContent = suggestion.text;
+      overall.className = 'overall ' + (suggestion.level ?? '');
+      overall.dataset.action = suggestion.action ?? '';
+    } else {
+      overall.textContent = '';
+      overall.className = 'overall';
+      overall.dataset.action = '';
+    }
   }
+
+  const ACTION_TARGET = { 'repair': 'diag-repair', 'copy-build': 'copy-build' };
+  $('overall').addEventListener('click', () => {
+    const action = $('overall').dataset.action;
+    const targetId = ACTION_TARGET[action];
+    if (!targetId || !$(targetId)) return;
+    showTab(targetId === 'copy-build' ? 'home' : 'diag', true);
+    $(targetId).click();
+  });
 
   $('copy-build').addEventListener('click', guard(async () => {
     if (needConfirm($('copy-build'), '复制约 800 MB 并重建，期间会关闭 Claude。再点一次开始。')) return;

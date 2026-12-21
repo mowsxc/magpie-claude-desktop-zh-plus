@@ -75,7 +75,7 @@ try {
     $lockDeadline=(Get-Date).AddSeconds(6)
     do {
       try { $owned=$mutex.WaitOne(100) } catch [Threading.AbandonedMutexException] { $owned=$true }
-    } while (!$owned -and $ParentProcessId -and (Test-Owner) -and (Get-Date) -lt $lockDeadline)
+    } while (!$owned -and ($ParentProcessId -or $HostProcessId) -and (Test-Owner) -and (Get-Date) -lt $lockDeadline)
     if (!$owned) { throw 'A runtime localization watcher already owns this application.' }
     if (!(Test-Owner)) { throw 'Plugin options changed before adapter compilation.' }
   }
@@ -239,6 +239,7 @@ try {
     }
     $seen=[Collections.Generic.HashSet[string]]::new()
     $timedOut=[Collections.Generic.HashSet[string]]::new()
+    $appliedAt=@{}
     $observedProcess=$null
     [void][Reflection.Assembly]::LoadFrom($native)
     $before=0
@@ -248,7 +249,7 @@ try {
     if ($SkipClaudeStartedThrough -gt 0) { $report.skipClaudeStartedThrough=$SkipClaudeStartedThrough.ToString() }
     $deadline=if ($ParentProcessId -or $HostProcessId) {[datetime]::MaxValue} else {(Get-Date).AddSeconds($WatchSeconds)}
     Save-Report
-    if ($setupReady -and (Test-Owner) -and !(Test-Path -LiteralPath $report.stopFile)) { Write-Output ('Watching original Claude'+$(if ($ParentProcessId) {' while plugin host and options are current.'} else {' for '+$WatchSeconds+' seconds.'})+' Stop file: '+$report.stopFile) }
+    if ($setupReady -and (Test-Owner) -and !(Test-Path -LiteralPath $report.stopFile)) { Write-Output ('Watching original Claude'+$(if ($ParentProcessId -or $HostProcessId) {' while plugin host and options are current.'} else {' for '+$WatchSeconds+' seconds.'})+' Stop file: '+$report.stopFile) }
     while ($setupReady -and (Get-Date) -lt $deadline -and !(Test-Path -LiteralPath $report.stopFile) -and (Test-Owner)) {
       Clear-SetupNotice
       $candidates=@(Get-Process -Name Claude -ErrorAction SilentlyContinue | ForEach-Object {
@@ -273,6 +274,7 @@ try {
           # opened later belongs to the new preference even in the same process.
           if ($baseline) { [void]$seen.Add($key); continue }
           if ($seen.Contains($key)) { continue }
+          if ($appliedAt.ContainsKey($key) -and ((Get-Date)-$appliedAt[$key]).TotalMilliseconds -lt 60000) { continue }
           if (!(Test-WatchTarget $candidate.pid $candidate.ticks)) { break }
           $kind=Get-WatchWindowKind $window $candidate
           if (!$candidate.fresh -and $kind -eq 'main') { [void]$seen.Add($key); continue }
@@ -286,6 +288,7 @@ try {
           }
           if ($result.scriptSubmitted -or $result.state -notin @('DeferredNoForegroundClaude','FocusChanged','FocusChangedBeforeExecute','ForegroundActivationDenied','DevToolsNotForeground','ApplicationExited','WindowNotReady','FrontendFocusNotVerified','ConsoleFocusNotVerified','ConsoleValueNotVerified','ConsolePromptNotEmpty','ApplicationIdentityChanged','ExistingFileDialog')) {
             [void]$seen.Add($key)
+            if ($result.state -eq 'Applied') { $appliedAt[$key]=Get-Date }
             Write-Output ($result | ConvertTo-Json -Compress)
           } else {
             Write-Output (@{state='WaitingForClaude';applicationPid=$candidate.pid} | ConvertTo-Json -Compress)
@@ -293,6 +296,9 @@ try {
         }
         $seen.IntersectWith($present)
         $timedOut.IntersectWith($present)
+        foreach ($k in @($appliedAt.Keys)) {
+          if (!$present.Contains($k) -or ((Get-Date)-$appliedAt[$k]).TotalMilliseconds -ge 60000) { $appliedAt.Remove($k) }
+        }
       }
       Start-Sleep -Seconds 2
     }

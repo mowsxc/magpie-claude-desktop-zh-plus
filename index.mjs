@@ -110,6 +110,18 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   const autoRebuildTimer = setTimeout(() => { autoRebuildCopy().catch((error) => log('copy-autobuild-error', error?.message ?? String(error))); }, 4000);
   autoRebuildTimer.unref?.();
 
+  function suggestionFor({ config, copyState, auto, activeMode }) {
+    const autoState = auto ?? {};
+    if (config.ui.enabled && autoState.last && autoState.last.state !== 'Applied') return { level: 'bad', text: '上次注入失败，点「一键修复」重试', action: 'repair' };
+    if (copyState.stale) return { level: 'warn', text: '官方版本已更新，建议重建中文副本', action: 'copy-build' };
+    if (config.ui.enabled && config.ui.autoApply && !autoState.running) return { level: 'warn', text: '自动汉化守护未运行，点「一键修复」恢复', action: 'repair' };
+    if (config.ui.enabled && autoState.standby) return { level: 'warn', text: '守护处于备用，另一个宿主持有锁', action: null };
+    if (!config.ui.enabled && !copyState.copy?.exists) return { level: 'idle', text: '两种模式均未启用，选一种开始', action: null };
+    if (activeMode === 'copy') return { level: 'ok', text: '副本模式运行中，启动即中文', action: null };
+    if (activeMode === 'inject') return { level: 'ok', text: '注入模式运行中', action: null };
+    return null;
+  }
+
   function snapshot() {
     const config = getConfig();
     const paths = runningClaudePaths();
@@ -117,12 +129,15 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const copyRunning = paths.some((p) => String(p).toLowerCase().startsWith(copyRoot));
     const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
     const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning ? 'inject' : 'standby';
+    const copyState = copyZh.status();
+    const autoState = autoApply.status();
     return {
-      version: '0.5.2',
+      version: '0.5.3',
       hosted,
       stateDirectory: directory,
       activeMode,
       runningClaude: paths,
+      suggestion: suggestionFor({ config, copyState, auto: autoState, activeMode }),
       ui: {
         enabled: config.ui.enabled,
         autoApply: config.ui.autoApply,
@@ -131,9 +146,9 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
         info: uiInfo,
         lastError: uiLastError,
         injector: injector?.status() ?? null,
-        auto: autoApply.status()
+        auto: autoState
       },
-      copy: copyZh.status(),
+      copy: copyState,
       logFile: log.file
     };
   }
@@ -158,7 +173,8 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const pkg = findClaudePackage();
     add('claude', 'Claude 安装', pkg ? 'ok' : 'bad', pkg ?? '没找到 Claude 安装目录');
     const mains = pkg ? await listClaudeMains(path.join(pkg, 'app', 'Claude.exe')) : [];
-    add('running', 'Claude 运行', mains.length ? 'ok' : 'warn', mains.length ? `${mains.length} 个主进程` : 'Claude 没有在运行，启动后会自动汉化');
+    const runningHint = config.ui.enabled && config.ui.autoApply ? 'Claude 没有在运行，启动后会自动汉化' : 'Claude 没有在运行，手动启动后可点「立即注入」';
+    add('running', 'Claude 运行', mains.length ? 'ok' : 'warn', mains.length ? `${mains.length} 个主进程` : runningHint);
     const copyState = copyZh.status();
     const officialVersion = copyState.install?.package ?? null;
     const copyVersion = copyState.copy?.version ?? null;
@@ -232,7 +248,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
 
   const tools = {
     claude_zh_plus_status: {
-      description: '查看状态：界面汉化、自动注入守护与最近一次注入结果。只读。',
+      description: '查看状态：activeMode（当前运行模式）、suggestion（建议动作）、界面汉化、自动注入守护与最近一次注入结果。只读。',
       args: noArgs,
       execute: async () => text(snapshot())
     },

@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const script = fs.readFileSync(path.join(ROOT, 'scripts', 'test-runtime-autoload.ps1'), 'utf8');
+
+test('host-bound 看守抢锁会等待并校验 owner，而不是依赖 ParentProcessId', () => {
+  const loop = script.match(/\$lockDeadline=[\s\S]*?if \(!\$owned\)/);
+  assert.ok(loop, '存在抢锁循环');
+  const body = loop[0];
+  assert.match(body, /\$ParentProcessId -or \$HostProcessId/, 'host-bound 与 parent-bound 都延长等待');
+  assert.match(body, /\(Test-Owner\) -and \(Get-Date\) -lt \$lockDeadline/, '等待期间持续校验 owner 与截止时刻');
+  assert.doesNotMatch(body, /while \(!\$owned -and \$ParentProcessId -and/, '不再因缺少 ParentProcessId 而跳过等待');
+});
+
+test('看守用带时间戳的窗口抑制表，避免句柄短暂消失后重复注入', () => {
+  assert.match(script, /\$appliedAt=@\{\}/, '存在注入时间戳表');
+  assert.match(script, /\$appliedAt\.ContainsKey\(\$key\)[\s\S]{0,160}TotalMilliseconds -lt 60000/, '60 秒内抑制同窗口重复注入');
+  assert.match(script, /\$result\.state -eq 'Applied'\) \{ \$appliedAt\[\$key\]/, '仅确认 Applied 才写入抑制表');
+  assert.match(script, /foreach \(\$k in @\(\$appliedAt\.Keys\)\)[\s\S]{0,160}appliedAt\.Remove\(\$k\)/, '定期清理过期抑制项');
+});
+
+test('启动看守参数仅传 HostProcessId，回归锁修复的触发条件', async () => {
+  const { startWatcher } = await import('../lib/automation.mjs');
+  assert.match(startWatcher.toString(), /'-HostProcessId'/, '看守以 host 身份绑定');
+});

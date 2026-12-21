@@ -31,8 +31,9 @@ test('工具表与界面配置', async () => {
     assert.equal(status.version, require('../package.json').version);
     assert.equal(status.ui.enabled, true);
     assert.equal(status.ui.autoApply, false);
-    assert.deepEqual(Object.keys(status), ['version', 'hosted', 'stateDirectory', 'activeMode', 'runningClaude', 'ui', 'copy', 'logFile']);
+    assert.deepEqual(Object.keys(status), ['version', 'hosted', 'stateDirectory', 'activeMode', 'runningClaude', 'suggestion', 'ui', 'copy', 'logFile']);
     assert.ok(['inject', 'copy', 'standby'].includes(status.activeMode));
+    assert.ok(status.suggestion === null || (typeof status.suggestion.text === 'string' && typeof status.suggestion.level === 'string'));
     const pkg = JSON.parse(await api.tool.claude_zh_plus_diagnostic_package.execute({}));
     assert.equal(pkg.pluginVersion, status.version);
     assert.ok(Array.isArray(pkg.diagnostic));
