@@ -84,3 +84,12 @@ test('副本路径判断需要目录边界', async () => {
   assert.equal(shouldAutoApply([root + '-old\\claude.exe'], root), true);
   assert.equal(shouldAutoApply([root + '-old\\claude.exe', 'C:\\Program Files\\WindowsApps\\Claude_19_x64__x\\app\\Claude.exe'], root), true);
 });
+
+test('版本归一化：尾部 .0 不影响更新判断', async () => {
+  const { normalizeVersion } = await import('../index.mjs');
+  assert.equal(normalizeVersion('19.39161.4'), '19.39161.4');
+  assert.equal(normalizeVersion('19.39161.4.0'), '19.39161.4');
+  assert.equal(normalizeVersion('19.39161.4'), normalizeVersion('19.39161.4.0'));
+  assert.equal(normalizeVersion('Claude 19.39161.4'), '19.39161.4');
+  assert.equal(normalizeVersion(''), null);
+});

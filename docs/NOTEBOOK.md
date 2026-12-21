@@ -166,6 +166,19 @@
 - "字符串替换成功"不等于"应用能启动"——必须实测启动。
 - 用户说"你自己验证了吗"时，要真的打开应用看，而不是只看文件字节。
 
+## 2026-12-21 诊断误报修复（副本模式）
+
+### 现象（用户让看诊断记录）
+副本模式正在运行，诊断却报：Claude 没在运行 / 已暂存更新 19.39161.4 vs 当前 19.39161.4.0 / 最近注入 Unknown(bad) / 建议"上次注入失败"。
+
+### 根因与修复（0.5.10）
+- running：`listClaudeMains(pkg/exe)` 只查官方路径，副本进程不算。改为结合 `copyState.copy.running`、
+  runningClaudePaths 的官方路径判断；副本在跑显示"中文副本运行中"。
+- 版本：`normalizeVersion` 原样比较，19.39161.4 与 .4.0 不等。提取为导出纯函数，统一取 3 段数字比较。
+- 注入检查：副本模式启动即中文，不依赖注入守护。diagnose 里 guard/last/runtime 在 copyRunning 时标 off「副本模式无需注入」；
+  suggestionFor 在 activeMode==='copy' 时不报注入失败/守护异常。
+- 测试：normalizeVersion 等价性。全量 63/63 通过。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

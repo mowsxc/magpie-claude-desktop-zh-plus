@@ -13,6 +13,13 @@ import { createAutoApply } from './lib/autoapply.mjs';
 import { closeDevTools, listClaudeMains } from './lib/claude.mjs';
 import * as copyZh from './lib/copy/zh.js';
 
+// 归一化版本用于比较：19.39161.4 与 19.39161.4.0 视作同一版本。
+export function normalizeVersion(value) {
+  const m = String(value ?? '').match(/\d+(?:\.\d+){2,3}/)?.[0];
+  if (!m) return null;
+  return m.split('.').map(Number).slice(0, 3).join('.');
+}
+
 export function shouldAutoApply(paths, copyRoot) {
   const root = String(copyRoot ?? '').toLowerCase();
   const list = Array.isArray(paths)
@@ -112,12 +119,14 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
 
   function suggestionFor({ config, copyState, auto, activeMode }) {
     const autoState = auto ?? {};
-    if (config.ui.enabled && autoState.last && autoState.last.state !== 'Applied') return { level: 'bad', text: '上次注入失败，点「一键修复」重试', action: 'repair' };
+    const copyMode = activeMode === 'copy';
+    // 注入失败/守护状态只在注入模式有意义；副本模式启动即中文，与注入无关。
+    if (!copyMode && config.ui.enabled && autoState.last && autoState.last.state !== 'Applied' && autoState.last.label !== 'persisted') return { level: 'bad', text: '上次注入失败，点「一键修复」重试', action: 'repair' };
     if (copyState.stale) return { level: 'warn', text: '官方版本已更新，建议重建中文副本', action: 'copy-build' };
-    if (config.ui.enabled && config.ui.autoApply && !autoState.running) return { level: 'warn', text: '自动汉化守护未运行，点「一键修复」恢复', action: 'repair' };
-    if (config.ui.enabled && autoState.standby) return { level: 'warn', text: '守护处于备用，另一个宿主持有锁', action: null };
+    if (!copyMode && config.ui.enabled && config.ui.autoApply && !autoState.running) return { level: 'warn', text: '自动汉化守护未运行，点「一键修复」恢复', action: 'repair' };
+    if (!copyMode && config.ui.enabled && autoState.standby) return { level: 'warn', text: '守护处于备用，另一个宿主持有锁', action: null };
     if (!config.ui.enabled && !copyState.copy?.exists) return { level: 'idle', text: '两种模式均未启用，选一种开始', action: null };
-    if (activeMode === 'copy') return { level: 'ok', text: '副本模式运行中，启动即中文', action: null };
+    if (copyMode) return { level: 'ok', text: '副本模式运行中，启动即中文', action: null };
     if (activeMode === 'inject') return { level: 'ok', text: '注入模式运行中', action: null };
     return null;
   }
@@ -132,7 +141,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const copyState = copyZh.status();
     const autoState = autoApply.status();
     return {
-      version: '0.5.9',
+      version: '0.5.10',
       hosted,
       stateDirectory: directory,
       activeMode,
@@ -172,10 +181,14 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
 
     const pkg = findClaudePackage();
     add('claude', 'Claude 安装', pkg ? 'ok' : 'bad', pkg ?? '没找到 Claude 安装目录');
-    const mains = pkg ? await listClaudeMains(path.join(pkg, 'app', 'Claude.exe')) : [];
-    const runningHint = config.ui.enabled && config.ui.autoApply ? 'Claude 没有在运行，启动后会自动汉化' : 'Claude 没有在运行，手动启动后可点「立即注入」';
-    add('running', 'Claude 运行', mains.length ? 'ok' : 'warn', mains.length ? `${mains.length} 个主进程` : runningHint);
     const copyState = copyZh.status();
+    const copyRunning = !!copyState.copy?.running;
+    const paths = runningClaudePaths();
+    const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
+    const anyRunning = copyRunning || officialRunning || (pkg ? (await listClaudeMains(path.join(pkg, 'app', 'Claude.exe'))).length > 0 : false);
+    const runningHint = config.ui.enabled && config.ui.autoApply ? 'Claude 没有在运行，启动后会自动汉化' : 'Claude 没有在运行，手动启动后可点「立即注入」';
+    const runningDetail = copyRunning && !officialRunning ? '中文副本运行中' : anyRunning ? `${paths.length || 1} 个主进程` : runningHint;
+    add('running', 'Claude 运行', anyRunning ? 'ok' : 'warn', runningDetail);
     const officialVersion = copyState.install?.package ?? null;
     const copyVersion = copyState.copy?.version ?? null;
     add('version', '版本检查', copyState.stale ? 'warn' : 'ok',
@@ -183,7 +196,6 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       copyState.stale ? '点副本模式里的「构建 / 重建」' : undefined);
     const stagedRaw = copyState.update?.staged;
     const stagedVersion = typeof stagedRaw === 'string' ? (/\d/.test(stagedRaw) ? stagedRaw : null) : stagedRaw?.version ?? null;
-    const normalizeVersion = (v) => String(v ?? '').match(/\d+(?:\.\d+){2,3}/)?.[0] ?? null;
     const currentVersion = normalizeVersion(officialVersion);
     const stagedPending = !!stagedRaw && (!stagedVersion || !currentVersion || normalizeVersion(stagedVersion) !== currentVersion);
     add('update', 'Claude 更新', stagedPending ? 'warn' : 'ok',
@@ -196,14 +208,20 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       const info = refreshUi();
       add('catalog', '中文译文', info.error ? 'bad' : 'ok', info.error ?? `已翻译 ${info.translatedKeys ?? 0} / 保留英文 ${info.preservedKeys ?? 0} / 合计 ${info.baseKeys ?? 0}，包版本 ${info.catalogPluginVersion ?? '未标注'}，哈希 ${info.baseHash?.slice(0, 12) ?? '—'}`, info.error ? '点「一键修复」重新同步译文' : undefined);
       const auto = autoApply.status();
-      if (!config.ui.autoApply) add('guard', '自动汉化守护', 'off', '配置里关闭了自动注入，只能手动应用');
-      else if (!auto.running) add('guard', '自动汉化守护', 'bad', '没有运行，Claude 重启后不会自动汉化', '点「一键修复」或重新打开界面汉化开关');
-      else if (auto.standby) add('guard', '自动汉化守护', 'warn', '另一个进程持有自动汉化锁（可能是旧的 autoload 脚本），本插件处于备用');
-      else add('guard', '自动汉化守护', 'ok', auto.owner ? 'Claude 启动后自动注入' : '另一个宿主持有守护锁，本宿主待命');
-      add('runtime', '运行目录', (auto.runtime?.dirs ?? 0) > 4 ? 'warn' : 'ok', `${auto.runtime?.dirs ?? 0} 个目录，保留当前与最近 3 个`);
-      if (auto.last) {
-        const ok = auto.last.state === 'Applied';
-        add('last', '最近一次注入', ok ? 'ok' : 'bad', `${auto.last.state}（尝试 ${auto.last.attempts} 次）${auto.last.error ? '：' + auto.last.error : ''}`, ok ? undefined : '点「一键修复」：会先关掉残留的开发者工具窗口再重试');
+      if (copyRunning) {
+        // 副本模式启动即中文，不经过注入守护；这些检查不适用。
+        add('guard', '自动汉化守护', 'off', '副本模式无需注入守护');
+        add('last', '最近一次注入', 'off', '副本模式不依赖运行时注入');
+      } else {
+        if (!config.ui.autoApply) add('guard', '自动汉化守护', 'off', '配置里关闭了自动注入，只能手动应用');
+        else if (!auto.running) add('guard', '自动汉化守护', 'bad', '没有运行，Claude 重启后不会自动汉化', '点「一键修复」或重新打开界面汉化开关');
+        else if (auto.standby) add('guard', '自动汉化守护', 'warn', '另一个进程持有自动汉化锁（可能是旧的 autoload 脚本），本插件处于备用');
+        else add('guard', '自动汉化守护', 'ok', auto.owner ? 'Claude 启动后自动注入' : '另一个宿主持有守护锁，本宿主待命');
+        add('runtime', '运行目录', (auto.runtime?.dirs ?? 0) > 4 ? 'warn' : 'ok', `${auto.runtime?.dirs ?? 0} 个目录，保留当前与最近 3 个`);
+        if (auto.last) {
+          const ok = auto.last.state === 'Applied';
+          add('last', '最近一次注入', ok ? 'ok' : 'bad', `${auto.last.state}（尝试 ${auto.last.attempts} 次）${auto.last.error ? '：' + auto.last.error : ''}`, ok ? undefined : '点「一键修复」：会先关掉残留的开发者工具窗口再重试');
+        }
       }
     }
 
