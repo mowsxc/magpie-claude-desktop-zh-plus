@@ -147,6 +147,25 @@
 - 注意：这只对**副本模式**生效（官方注入模式碰不到主进程）。
 - 测试：通用替换（命中 0/多次报错）、五项 label 表覆盖。全量 61/61 通过。
 
+## 2026-12-21 P0：0.5.8 的副本补丁导致启动 FATAL
+
+### 现象（用户质疑"你自己验证了吗"后实测发现）
+- 0.5.8 patch 了 app.asar 的菜单 label，但没同步 exe 完整性表里 app.asar 的哈希。
+- 前台启动副本报 `FATAL: Integrity check failed for asar archive entry '<header>' (c408563d... vs fb3ae591...)`，副本根本打不开。
+- 0.5.8 当时只验证"字符串替换 + ion-dist 一致性"，漏了 app.asar 自身的完整性校验——验证盲区。
+
+### 修复（0.5.9）
+- exe 完整性表里**两条** asar 都有：app.asar 和 ion-dist.asar，哈希都是各自 header 的 SHA256。
+- `patchExe` 参数化为通用 `patchExeHash(exe, anchor, hash, label)`；新增 `APP_ASAR_ANCHOR`。
+- `patchMainAppMenu` 改完 app.asar 后，用 `headerHash(asar)` 同步 exe 里 app.asar 条目。
+- 实测：恢复官方 app.asar → 副本可启动；重新 patch + 同步哈希 → 再次启动无 FATAL。
+- 测试：patchExeHash 只改 app.asar 条目、不影响 ion-dist。全量 62/62 通过。
+
+### 教训
+- 改任何 asar 后，必须 neutron 检查 exe 完整性表里**所有**对应条目并同步。
+- "字符串替换成功"不等于"应用能启动"——必须实测启动。
+- 用户说"你自己验证了吗"时，要真的打开应用看，而不是只看文件字节。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

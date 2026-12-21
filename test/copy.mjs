@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, exeHash, status } from '../lib/copy/zh.js';
+import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, patchExeHash, exeHash, status } from '../lib/copy/zh.js';
 
 const NEEDLE = '"pt-BR","id-ID"]';
 const REPLACE = '"pt-BR","id-ID","zh-Hans"]';
@@ -128,4 +128,22 @@ test('开发者菜单五项 label 都有中文替换', () => {
   }
   assert.match(src, /app\.asar/);
   assert.match(src, /patchMainAppMenu/);
+});
+
+test('patchExeHash 支持 app.asar 条目，独立于 ion-dist', () => {
+  const src = fs.readFileSync(new URL('../lib/copy/zh.js', import.meta.url), 'utf8');
+  assert.match(src, /APP_ASAR_ANCHOR/);
+  assert.match(src, /patchExeHash\(exe, APP_ASAR_ANCHOR, headerHash\(asar\)/);
+  // 真实行为：伪造一个 exe，含 app.asar 与 ion-dist 两条目，只改 app.asar 那条
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-appseal-'));
+  const exe = path.join(dir, 'claude.exe');
+  const appAnchor = '"file":"resources\\\\app.asar","alg":"SHA256","value":"';
+  const ionAnchor = '"file":"resources\\\\ion-dist.asar","alg":"SHA256","value":"';
+  const oldApp = 'a'.repeat(64), oldIon = 'b'.repeat(64), newApp = 'c'.repeat(64);
+  fs.writeFileSync(exe, Buffer.from(appAnchor + oldApp + '|' + ionAnchor + oldIon, 'latin1'));
+  const r = patchExeHash(exe, appAnchor, newApp, 'app.asar');
+  assert.equal(r.changed, true);
+  const text = fs.readFileSync(exe, 'latin1');
+  assert.ok(text.includes(appAnchor + newApp));
+  assert.ok(text.includes(ionAnchor + oldIon), 'ion-dist 条目不受影响');
 });
