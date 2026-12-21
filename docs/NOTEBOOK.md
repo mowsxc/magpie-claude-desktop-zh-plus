@@ -29,6 +29,26 @@
 - 测试：`test/watchdog.mjs`、`test/ui-contract.mjs`、`test/bridge-compile.mjs`、`test/ui-render.mjs`（最小 DOM stub 真实执行 app.js，验证按钮禁用/高亮/suggestion/stale）。全量 50/50 通过。
 - 浏览器实测受限于后台分类器超时（mcp__Claude_Browser__preview_start 不可用），改用 DOM stub 实测替代；后端 suggestion 已用真实 API 调用验证返回正确。
 
+## 2026-12-21 更新后识别已汉化状态
+
+### 现象
+- 插件更新（如升到 0.5.3）后弹出控制台，即使 Claude 没重启、页面已是中文，UI 仍显示"等待注入"并反复注入。
+
+### 根因
+- 注入状态 `last` 只存在宿主进程内存。插件更新后新宿主进程 `last=null`，看守重新注入；
+  但 Claude 页面里 `globalThis.claudeChineseRuntime` 仍是中文态（`alreadyActive`），造成反复触发。
+- `skipTicks` 存在 watch-state.json，但旧版本没有记录"哪个会话已注入"。
+
+### 修复（0.5.4）
+- 新增 `apply-state.json` 持久化 `{state, locale, sessions, at}`，sessions 是 Claude 主进程的 started 时间集合（会话标识）。
+- 注入成功（`apply()` 或 watcher `onState Applied`）时写入当前会话集合。
+- 启动时若 `last.state==='Applied'` 且当前 Claude 会话全部包含在已记录 sessions 中，视为"同会话已汉化"：
+  恢复 last=Applied（UI 显示已汉化/立即注入禁用），并把 skipTicks 设为当前会话最大值，跳过重复注入。
+- Claude 重启（started 变化）→ 会话不匹配 → 正常重新注入。
+- Claude 未运行（无会话）→ 不恢复持久化 Applied，避免误报。
+- 过渡：从旧版本升级首次运行没有 apply-state.json，会安全注入一次（payload RECEIPT 对 alreadyActive 也输出 Applied）后写入，之后更新不再重复。
+- 测试：`test/persist-state.mjs`（4 项）。全量 54/54 通过。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

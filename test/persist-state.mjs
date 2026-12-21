@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createAutoApply, isoToTicks } from '../lib/autoapply.mjs';
+
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+async function until(fn, ms = 5000) { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return; await wait(50); } throw new Error('等待超时'); }
+
+function makeHarness(dir, mains, { simulateApplied = true } = {}) {
+  const calls = [];
+  const exits = [];
+  const auto = createAutoApply({
+    directory: dir,
+    getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
+    log: () => {},
+    findPackage: () => 'pkg',
+    prepare: () => ({ manifestFile: 'm.json', runDir: path.join(dir, 'run'), manifest: { sourceExecutable: 'C:\\Claude.exe' } }),
+    inject: async () => ({ ok: true, result: { state: 'Applied' } }),
+    listMains: async () => mains,
+    watch: (opts) => {
+      calls.push(opts);
+      let resolve;
+      const exited = new Promise(r => { resolve = r; });
+      exits.push(() => resolve({ code: 0, stderr: '' }));
+      // Simulate a successful injection from the watcher when a Claude session exists.
+      if (simulateApplied && mains.length) opts.onState?.({ state: 'Applied' });
+      return { pid: 1, exited, stop: () => resolve({ code: 0, stderr: '' }) };
+    }
+  });
+  return { auto, calls, exits };
+}
+
+test('插件重载后识别同一 Claude 会话已注入，跳过重复注入', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhpersist-'));
+  const started = '2026-12-21T05:18:17.7186630Z';
+  const mains = [{ pid: 45140, started }];
+  const tick = isoToTicks(started);
+
+  // 第一次运行：写入已注入状态
+  fs.writeFileSync(path.join(dir, 'apply-state.json'), JSON.stringify({
+    state: 'Applied', locale: 'zh-Hans', sessions: [started], at: Date.now()
+  }));
+  fs.writeFileSync(path.join(dir, 'watch-state.json'), JSON.stringify({ skipTicks: String(tick), at: Date.now() }));
+
+  const h = makeHarness(dir, mains);
+  h.auto.start();
+  await until(() => h.calls.length === 1);
+
+  // 同会话：skipTicks 应保持为该会话时间，不再对已注入窗口重新注入
+  assert.equal(h.calls[0].skipClaudeStartedThrough, tick, '沿用已注入会话的 skipTicks');
+  assert.equal(h.auto.status().last.state, 'Applied', '重载后仍显示已汉化');
+  h.auto.stop();
+});
+
+test('Claude 重启后会话变化，重新注入', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhrestart-'));
+  const oldStarted = '2026-12-21T05:18:17.7186630Z';
+  const newStarted = '2026-12-21T06:00:00.0000000Z';
+  fs.writeFileSync(path.join(dir, 'apply-state.json'), JSON.stringify({
+    state: 'Applied', locale: 'zh-Hans', sessions: [oldStarted], at: Date.now()
+  }));
+  const h = makeHarness(dir, [{ pid: 99, started: newStarted }]);
+  h.auto.start();
+  await until(() => h.calls.length === 1);
+  assert.equal(h.calls[0].skipClaudeStartedThrough, isoToTicks(newStarted), '重启后以新会话为 skip 基线');
+  h.auto.stop();
+});
+
+test('Claude 未运行时不误报已汉化', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhnostale-'));
+  fs.writeFileSync(path.join(dir, 'apply-state.json'), JSON.stringify({
+    state: 'Applied', locale: 'zh-Hans', sessions: ['2026-12-21T05:18:17.7186630Z'], at: Date.now()
+  }));
+  const h = makeHarness(dir, []);
+  h.auto.start();
+  await until(() => h.calls.length === 1);
+  assert.notEqual(h.auto.status().last?.state, 'Applied', '无 Claude 会话时不显示已汉化');
+  h.auto.stop();
+});
+
+test('成功注入会持久化会话标识', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhwrite-'));
+  const started = '2026-12-21T07:00:00.0000000Z';
+  const h = makeHarness(dir, [{ pid: 1, started }]);
+  h.auto.start();
+  await until(() => {
+    const f = path.join(dir, 'apply-state.json');
+    return fs.existsSync(f) && JSON.parse(fs.readFileSync(f, 'utf8')).state === 'Applied';
+  });
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'apply-state.json'), 'utf8'));
+  assert.equal(saved.state, 'Applied');
+  assert.ok(saved.sessions.includes(started), '记录当前会话 started');
+  h.auto.stop();
+});

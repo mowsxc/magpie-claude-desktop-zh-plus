@@ -53,7 +53,7 @@ test('监视器启动时传入已有 Claude 中最晚的启动时刻，重启监
   h.exits[0]();
   await until(() => h.calls.length === 2);
   assert.equal(h.calls[1].skipClaudeStartedThrough, h.calls[0].skipClaudeStartedThrough);
-  assert.equal(h.listCount(), 1);
+  assert.equal(h.listCount(), 2, '每次 boot 查询会话以持久化注入状态，但 skipTicks 沿用不重算');
   h.autoApply.stop();
 });
 
