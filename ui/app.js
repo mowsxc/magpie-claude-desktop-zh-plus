@@ -136,6 +136,8 @@
     renderRows($('ui-info'), [
       ['语言', LOCALES[ui.locale] ?? ui.locale],
       ['译文', ui.info ? `${ui.info.baseKeys ?? 0} 条` : '未准备'],
+      ['已翻译', ui.info?.translatedKeys ?? '—'],
+      ['保留英文', ui.info?.preservedKeys ?? '—'],
       ['包版本', ui.info?.catalogPluginVersion ?? '—'],
       ['包哈希', ui.info?.baseHash ? ui.info.baseHash.slice(0, 12) : '—'],
       ['最近注入', last ? last.state : '—']
@@ -326,6 +328,16 @@
   }
   $('logs-refresh').addEventListener('click', guard(refreshLogs));
   $('logs-err').addEventListener('change', guard(refreshLogs));
+  $('logs-copy').addEventListener('click', guard(async () => {
+    const text = await call('claude_zh_plus_logs', { count: 600 });
+    await navigator.clipboard.writeText(text);
+    say('日志已复制');
+  }));
+  $('diag-export').addEventListener('click', guard(async () => {
+    const text = await call('claude_zh_plus_diagnostic_package', {});
+    await navigator.clipboard.writeText(text);
+    say('诊断包已复制');
+  }));
 
   if (!token) {
     say('令牌缺失，请从 magpie 侧栏重新打开。', true);

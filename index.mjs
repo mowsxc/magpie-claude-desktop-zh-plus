@@ -5,7 +5,7 @@ import { stateDirectory } from './lib/paths.mjs';
 import { createLogger } from './lib/log.mjs';
 import { createConfigStore } from './lib/config.mjs';
 import { createConsole } from './lib/console.mjs';
-import { syncCatalogs, buildResponses, findClaudePackage } from './lib/catalog.mjs';
+import { syncCatalogs, buildResponses, findClaudePackage, cleanCatalogDir } from './lib/catalog.mjs';
 import { createInjector } from './lib/injector.mjs';
 import { prepareBundle, runInjection } from './lib/automation.mjs';
 import { createSessionPublisher } from './lib/session.mjs';
@@ -74,6 +74,18 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     let state;
     try { state = copyZh.status(); } catch { return; }
     if (!state.stale || !state.copy.exists || !state.install?.package) return;
+    const paths = runningClaudePaths();
+    const copyRoot = String(copyZh.patchedApp()).toLowerCase();
+    const copyRunning = paths.some((p) => String(p).toLowerCase().startsWith(copyRoot));
+    const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
+    if (copyRunning) {
+      log('copy-autobuild-deferred', '中文副本正在运行，跳过本次重建');
+      return;
+    }
+    if (officialRunning) {
+      log('copy-autobuild-deferred', '官方 Claude 正在运行，跳过本次重建');
+      return;
+    }
     const markerFile = path.join(directory, 'copy-autobuild.json');
     let marker;
     try { marker = JSON.parse(fs.readFileSync(markerFile, 'utf8')); } catch { marker = null; }
@@ -95,10 +107,17 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
 
   function snapshot() {
     const config = getConfig();
+    const paths = runningClaudePaths();
+    const copyRoot = String(copyZh.patchedApp()).toLowerCase();
+    const copyRunning = paths.some((p) => String(p).toLowerCase().startsWith(copyRoot));
+    const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
+    const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning ? 'inject' : 'standby';
     return {
-      version: '0.4.5',
+      version: '0.4.6',
       hosted,
       stateDirectory: directory,
+      activeMode,
+      runningClaude: paths,
       ui: {
         enabled: config.ui.enabled,
         autoApply: config.ui.autoApply,
@@ -169,6 +188,12 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       if (info.error) {
         try { syncCatalogs({ directory, locale: config.ui.locale, log }); } catch (error) { log('sync-failed', error.message); }
         info = refreshUi();
+      }
+      try {
+        const removed = cleanCatalogDir({ directory, locale: config.ui.locale });
+        if (removed.length) step('清理旧译文包', true, removed.join('、'));
+      } catch (error) {
+        step('清理旧译文包', false, error?.message ?? String(error));
       }
       step('准备中文译文', !info.error, info.error ?? (info.baseKeys ? `${info.baseKeys} 条词条` : '已就绪'));
       syncAutoApply();
@@ -313,8 +338,26 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     },
     claude_zh_plus_logs: {
       description: '查看插件最近的日志行（内存环形缓冲），用于排查注入失败。',
-      args: { type: 'object', properties: { count: { type: 'integer', minimum: 1, maximum: 300 } }, additionalProperties: false },
+      args: { type: 'object', properties: { count: { type: 'integer', minimum: 1, maximum: 600 } }, additionalProperties: false },
       execute: async ({ count = 80 } = {}) => log.tail(count).join('\n') || '(暂无日志)'
+    },
+    claude_zh_plus_diagnostic_package: {
+      description: '导出诊断包：插件版本、当前模式、译文包信息、副本状态、配置和最近日志。只读。',
+      args: noArgs,
+      execute: async () => {
+        const s = snapshot();
+        return text({
+          at: new Date().toISOString(),
+          pluginVersion: s.version,
+          activeMode: s.activeMode,
+          runningClaude: s.runningClaude,
+          ui: s.ui,
+          copy: s.copy,
+          config: getConfig(),
+          diagnostic: (await diagnose()).checks,
+          recentLogs: log.tail(120)
+        });
+      }
     }
   };
 

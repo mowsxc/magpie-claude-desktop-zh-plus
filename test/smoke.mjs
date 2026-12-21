@@ -17,6 +17,7 @@ test('工具表与界面配置', async () => {
       'claude_zh_plus_console',
       'claude_zh_plus_copy',
       'claude_zh_plus_diagnose',
+      'claude_zh_plus_diagnostic_package',
       'claude_zh_plus_logs',
       'claude_zh_plus_repair',
       'claude_zh_plus_status',
@@ -25,10 +26,15 @@ test('工具表与界面配置', async () => {
     ]);
 
     const status = JSON.parse(await api.tool.claude_zh_plus_status.execute({}));
-    assert.equal(status.version, '0.4.5');
+    assert.equal(status.version, '0.4.6');
     assert.equal(status.ui.enabled, true);
     assert.equal(status.ui.autoApply, false);
-    assert.deepEqual(Object.keys(status), ['version', 'hosted', 'stateDirectory', 'ui', 'copy', 'logFile']);
+    assert.deepEqual(Object.keys(status), ['version', 'hosted', 'stateDirectory', 'activeMode', 'runningClaude', 'ui', 'copy', 'logFile']);
+    assert.ok(['inject', 'copy', 'standby'].includes(status.activeMode));
+    const pkg = JSON.parse(await api.tool.claude_zh_plus_diagnostic_package.execute({}));
+    assert.equal(pkg.pluginVersion, status.version);
+    assert.ok(Array.isArray(pkg.diagnostic));
+    assert.ok(Array.isArray(pkg.recentLogs));
 
     const cfg = JSON.parse(await api.tool.claude_zh_plus_config.execute({}));
     assert.deepEqual(Object.keys(cfg), ['ui']);

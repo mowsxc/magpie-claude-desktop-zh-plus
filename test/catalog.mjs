@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadVerified, buildResponses, syncCatalogs, checkLocale } from '../lib/catalog.mjs';
+import { loadVerified, buildResponses, syncCatalogs, checkLocale, cleanCatalogDir } from '../lib/catalog.mjs';
 import { readAsarFile, listAsarDir } from '../lib/asar.mjs';
 
 const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
@@ -112,4 +112,16 @@ test('译文包：pluginVersion 与插件版本不符时跳过', () => {
   assert.equal(loadVerified(dir), null);
   fs.unlinkSync(`${file}.meta.json`);
   assert.equal(loadVerified(dir).hash, hash);
+});
+
+test('清理旧译文包：保留当前有效包，删除多余包', () => {
+  const dir = tmp();
+  const base = path.join(dir, 'catalogs', 'zh-Hans', 'base');
+  const good = writeCatalog(base, { a: '你好' });
+  const old = writeCatalog(base, { b: '旧包' });
+  fs.utimesSync(path.join(base, `${old}.json`), new Date(Date.now() - 10000), new Date(Date.now() - 10000));
+  const removed = cleanCatalogDir({ directory: dir, locale: 'zh-Hans' });
+  assert.ok(removed.some((f) => f.includes(old)));
+  assert.ok(fs.existsSync(path.join(base, `${good}.json`)));
+  assert.ok(!fs.existsSync(path.join(base, `${old}.json`)));
 });
