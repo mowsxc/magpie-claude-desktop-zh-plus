@@ -110,6 +110,24 @@
   官方 update 命令正常。更新后观察 20 秒无 LoadingLanguage/CatalogDialogNotAvailable，状态 persisted/Applied，
   已汉化会话不再重复注入。 Magpie 更新机制健康。
 
+## 2026-12-21 译文补充（Auto memory / 开发者菜单）
+
+### 现象
+- 用户点名："Claude saves and uses notes on this computer, including in the terminal." 未翻译；开发者选项翻译不全。
+
+### 根因
+- 这两类文案是 bundle 内嵌的 `secret:` 类动态 key（约 2795 条），官方 en-US.json 和自带中文包都不含它们的中文，
+  所以随包译文覆盖不到、回退显示英文。不是导入遗漏。
+
+### 修复（0.5.7）
+- 新增 `scripts/supplement-translations.mjs`：从官方 asar 的 en-US.json + 所有 `.vite/build/*.js` 提取 key→英文，
+  用"英文原文→中文"映射反查真实 key，合并进 base 包并重算 hash/文件名/meta。
+- 关键坑：bundle 内嵌 40+ 语言，同一 secret key 在多语言 chunk 重复出现，按 key 收集会互相覆盖；
+  解法是把每个值都登记为"值→key"（同 key 多值），按任一语言原文都能反查。
+- 另一坑：跨文件累加字符串做正则会吞掉后续内容，必须逐文件独立匹配。
+- 首轮补 20 条（用户点名两句 + 开发者菜单全组 + Auto memory 核心文案），base 64602→64614 key。
+- 测试：随包译文完整性（中文存在、hash/版本一致）。全量 59/59 通过。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

@@ -4,8 +4,12 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { loadVerified, buildResponses, syncCatalogs, checkLocale, cleanCatalogDir } from '../lib/catalog.mjs';
 import { readAsarFile, listAsarDir } from '../lib/asar.mjs';
+
+const require = createRequire(import.meta.url);
 
 const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-cat-'));
@@ -134,4 +138,17 @@ test('清理旧译文包：无有效包时至少保留一个回退', () => {
   const removed = cleanCatalogDir({ directory: dir, locale: 'zh-Hans' });
   assert.equal(removed.length, 0);
   assert.ok(fs.existsSync(path.join(base, `${only}.json`)));
+});
+
+test('随包译文：目标句与开发者菜单已补译且 hash/版本一致', () => {
+  const dir = fileURLToPath(new URL('../catalogs/zh-Hans/base', import.meta.url));
+  const verified = loadVerified(dir);
+  assert.ok(verified, '随包 base 译文通过校验');
+  assert.equal(verified.pluginVersion, require('../package.json').version);
+  const zh = (s) => s && /[一-鿿]/.test(s);
+  // 用户点名的设置页文案与开发者菜单关键项都应有中文
+  assert.ok(Object.values(verified.map).some((v) => v.includes('在此电脑上保存并使用笔记')));
+  assert.ok(Object.values(verified.map).some((v) => v === '切换开发者工具'));
+  assert.ok(Object.values(verified.map).some((v) => v === '显示开发者工具'));
+  assert.ok(Object.values(verified.map).every((v) => typeof zh(v) === 'boolean'));
 });
