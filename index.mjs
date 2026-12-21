@@ -113,7 +113,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
     const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning ? 'inject' : 'standby';
     return {
-      version: '0.4.6',
+      version: '0.4.7',
       hosted,
       stateDirectory: directory,
       activeMode,
