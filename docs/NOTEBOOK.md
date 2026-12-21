@@ -96,6 +96,20 @@
   刷新 bun.lock 到最新提交后，重启看守才会生效。不要再根据旧实例的日志误判代码无效。
 - 排查口诀：先比对 `已安装目录/package.json` 与 `bun.lock 锁定 commit` 和远端 HEAD，三者一致才谈行为验证。
 
+## 2026-12-21 Magpie 插件机制实证（CLI + 二进制）
+
+用 Magpie 自带 CLI 与二进制字符串实证，纠正此前对更新的误解：
+- `C:\Users\mo` 与 `C:\Users\mo` 是同一目录（bash 显示 mo，Windows API 显示真实名），此前诊断读的文件是对的。
+- 插件源码没有硬编码用户路径；排查命令里的绝对路径只是临时手段。
+- `magpie plugin autoupdate <name>` 查得本插件自动更新=on（"within the hour"）。
+- Magpie 二进制（Go/Wails 单文件 exe，内嵌 bun）关键机制：第三方 GitHub 插件靠 `magpie plugin update` 拉新版；
+  `bun.lock` 锁提交+sha512，更新时刷新。`default: the magpie community's do, anyone else's wait for you`。
+- 实测 `cd <Magpie安装目录> && ./magpie.exe plugin update` 成功：插件从 0.5.5 装到 0.5.6，
+  bun.lock 刷新到 `eb2830f`，安装目录脚本含容差补丁、译文包版本 0.5.6。
+- 结论：此前"无法更新/仍不识别"与本插件代码无关，是未真正触发 update 导致本地一直停留在 0.5.5；
+  官方 update 命令正常。更新后观察 20 秒无 LoadingLanguage/CatalogDialogNotAvailable，状态 persisted/Applied，
+  已汉化会话不再重复注入。 Magpie 更新机制健康。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
