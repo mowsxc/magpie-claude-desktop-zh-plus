@@ -113,7 +113,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
     const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning ? 'inject' : 'standby';
     return {
-      version: '0.5.0',
+      version: '0.5.1',
       hosted,
       stateDirectory: directory,
       activeMode,
@@ -161,8 +161,9 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       copyState.stale ? `官方 ${officialVersion ?? '—'}，副本 ${copyVersion ?? '—'}，需重建副本` : `官方与副本一致：${officialVersion ?? '—'}`,
       copyState.stale ? '点副本模式里的「构建 / 重建」' : undefined);
     const stagedVersion = copyState.update?.staged?.version ?? null;
-    const currentVersion = String(officialVersion ?? '').match(/\d+\.\d+\.\d+\.\d+/)?.[0] ?? null;
-    const stagedPending = stagedVersion && currentVersion && stagedVersion !== currentVersion;
+    const normalizeVersion = (v) => { const m = String(v ?? '').match(/\d+(?:\.\d+){2,3}/); return m ? m[0].split('.').slice(0, 3).join('.') : null; };
+    const currentVersion = normalizeVersion(officialVersion);
+    const stagedPending = stagedVersion && currentVersion && normalizeVersion(stagedVersion) !== currentVersion;
     add('update', 'Claude 更新', stagedPending ? 'warn' : 'ok',
       stagedPending ? `已暂存更新 ${stagedVersion}，当前 ${currentVersion}，完成更新后重建副本` : `当前版本 ${currentVersion ?? '—'}，无待完成更新`,
       stagedPending ? '在 Claude 内完成更新并重启，再重建副本' : undefined);

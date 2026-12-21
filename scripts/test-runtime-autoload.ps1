@@ -279,7 +279,7 @@ try {
             Write-Output ($result | ConvertTo-Json -Compress)
             continue
           }
-          if ($result.scriptSubmitted -or $result.state -notin @('DeferredNoForegroundClaude','FocusChanged','FocusChangedBeforeExecute','ForegroundActivationDenied','DevToolsNotForeground','ApplicationExited','WindowNotReady','FrontendFocusNotVerified','ConsoleFocusNotVerified','ApplicationIdentityChanged','ExistingFileDialog')) {
+          if ($result.scriptSubmitted -or $result.state -notin @('DeferredNoForegroundClaude','FocusChanged','FocusChangedBeforeExecute','ForegroundActivationDenied','DevToolsNotForeground','ApplicationExited','WindowNotReady','FrontendFocusNotVerified','ConsoleFocusNotVerified','ConsoleValueNotVerified','ConsolePromptNotEmpty','ApplicationIdentityChanged','ExistingFileDialog')) {
             [void]$seen.Add($key)
             Write-Output ($result | ConvertTo-Json -Compress)
           } else {
