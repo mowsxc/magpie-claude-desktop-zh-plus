@@ -113,7 +113,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
     const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning ? 'inject' : 'standby';
     return {
-      version: '0.4.8',
+      version: '0.4.9',
       hosted,
       stateDirectory: directory,
       activeMode,
@@ -154,6 +154,13 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     add('claude', 'Claude 安装', pkg ? 'ok' : 'bad', pkg ?? '没找到 Claude 安装目录');
     const mains = pkg ? await listClaudeMains(path.join(pkg, 'app', 'Claude.exe')) : [];
     add('running', 'Claude 运行', mains.length ? 'ok' : 'warn', mains.length ? `${mains.length} 个主进程` : 'Claude 没有在运行，启动后会自动汉化');
+    const copyState = copyZh.status();
+    const officialVersion = copyState.install?.package ?? null;
+    const copyVersion = copyState.copy?.version ?? null;
+    add('version', '版本检查', copyState.stale ? 'warn' : 'ok',
+      copyState.stale ? `官方 ${officialVersion ?? '—'}，副本 ${copyVersion ?? '—'}，需重建副本` : `官方与副本一致：${officialVersion ?? '—'}`,
+      copyState.stale ? '点副本模式里的「构建 / 重建」' : undefined);
+    if (copyState.update?.staged) add('update', 'Claude 更新', 'warn', `已暂存更新 ${copyState.update.staged.version ?? ''}，完成更新后重建副本`, '在 Claude 内完成更新并重启，再重建副本');
 
     if (!config.ui.enabled) {
       add('ui', '界面汉化', 'off', '开关已关闭');

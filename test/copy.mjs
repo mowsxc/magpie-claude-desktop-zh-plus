@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, exeHash } from '../lib/copy/zh.js';
+import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, exeHash, status } from '../lib/copy/zh.js';
 
 const NEEDLE = '"pt-BR","id-ID"]';
 const REPLACE = '"pt-BR","id-ID","zh-Hans"]';
@@ -65,4 +65,12 @@ test('副本核心：exe 内嵌 asar 哈希可被替换且可读取', () => {
   assert.equal(changed.changed, true);
   assert.equal(exeHash(exe).hash, next);
   assert.equal(patchExe(exe, next).changed, false);
+});
+
+test('副本状态包含官方更新信息', () => {
+  const s = status();
+  assert.ok(s.update);
+  assert.ok('lastSeenVersion' in s.update);
+  assert.ok('staged' in s.update);
+  assert.ok('appliedTimes' in s.update);
 });
