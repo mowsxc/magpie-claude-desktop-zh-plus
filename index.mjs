@@ -113,7 +113,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
     const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning ? 'inject' : 'standby';
     return {
-      version: '0.4.9',
+      version: '0.5.0',
       hosted,
       stateDirectory: directory,
       activeMode,
@@ -160,7 +160,12 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     add('version', '版本检查', copyState.stale ? 'warn' : 'ok',
       copyState.stale ? `官方 ${officialVersion ?? '—'}，副本 ${copyVersion ?? '—'}，需重建副本` : `官方与副本一致：${officialVersion ?? '—'}`,
       copyState.stale ? '点副本模式里的「构建 / 重建」' : undefined);
-    if (copyState.update?.staged) add('update', 'Claude 更新', 'warn', `已暂存更新 ${copyState.update.staged.version ?? ''}，完成更新后重建副本`, '在 Claude 内完成更新并重启，再重建副本');
+    const stagedVersion = copyState.update?.staged?.version ?? null;
+    const currentVersion = String(officialVersion ?? '').match(/\d+\.\d+\.\d+\.\d+/)?.[0] ?? null;
+    const stagedPending = stagedVersion && currentVersion && stagedVersion !== currentVersion;
+    add('update', 'Claude 更新', stagedPending ? 'warn' : 'ok',
+      stagedPending ? `已暂存更新 ${stagedVersion}，当前 ${currentVersion}，完成更新后重建副本` : `当前版本 ${currentVersion ?? '—'}，无待完成更新`,
+      stagedPending ? '在 Claude 内完成更新并重启，再重建副本' : undefined);
 
     if (!config.ui.enabled) {
       add('ui', '界面汉化', 'off', '开关已关闭');
@@ -172,7 +177,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       else if (!auto.running) add('guard', '自动汉化守护', 'bad', '没有运行，Claude 重启后不会自动汉化', '点「一键修复」或重新打开界面汉化开关');
       else if (auto.standby) add('guard', '自动汉化守护', 'warn', '另一个进程持有自动汉化锁（可能是旧的 autoload 脚本），本插件处于备用');
       else add('guard', '自动汉化守护', 'ok', auto.owner ? 'Claude 启动后自动注入' : '另一个宿主持有守护锁，本宿主待命');
-      add('runtime', '运行目录', 'ok', `${auto.runtime?.dirs ?? 0} 个目录，保留最近 3 个，超过 7 天自动清理`);
+      add('runtime', '运行目录', (auto.runtime?.dirs ?? 0) > 4 ? 'warn' : 'ok', `${auto.runtime?.dirs ?? 0} 个目录，保留当前与最近 3 个`);
       if (auto.last) {
         const ok = auto.last.state === 'Applied';
         add('last', '最近一次注入', ok ? 'ok' : 'bad', `${auto.last.state}（尝试 ${auto.last.attempts} 次）${auto.last.error ? '：' + auto.last.error : ''}`, ok ? undefined : '点「一键修复」：会先关掉残留的开发者工具窗口再重试');

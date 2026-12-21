@@ -127,3 +127,29 @@ test('runtime 目录按年龄清理并保留最近目录', async () => {
   assert.ok(fs.existsSync(fresh));
   assert.ok(fs.existsSync(old));
 });
+
+test('runtime 目录超过保留数时立即清理', async () => {
+  const { createAutoApply } = await import('../lib/autoapply.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-prune-'));
+  const runtime = path.join(dir, 'runtime');
+  fs.mkdirSync(runtime, { recursive: true });
+  const paths = [];
+  for (let i = 0; i < 6; i += 1) {
+    const p = path.join(runtime, `d${i}`);
+    fs.mkdirSync(p);
+    paths.push(p);
+  }
+  const h = createAutoApply({
+    directory: dir,
+    getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
+    log: () => {}, findPackage: () => 'pkg',
+    prepare: () => ({ manifestFile: 'm.json', runDir: path.join(dir, 'run'), manifest: { sourceExecutable: 'C:\\Claude.exe' } }),
+    inject: async () => ({ ok: true, result: { state: 'Applied' } }),
+    listMains: async () => [],
+    watch: () => ({ pid: 1, exited: new Promise(() => {}), stop() {} })
+  });
+  h.start();
+  await until(() => fs.readdirSync(runtime).length <= 4, 3000);
+  h.stop();
+  assert.ok(fs.readdirSync(runtime).length <= 4);
+});
