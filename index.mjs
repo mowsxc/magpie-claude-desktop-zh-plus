@@ -20,7 +20,12 @@ export function shouldAutoApply(paths, copyRoot) {
     : typeof paths === 'string'
       ? paths.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
       : [];
-  const copyRunning = list.some((p) => String(p).toLowerCase().startsWith(root));
+  const copyRunning = list.some((p) => {
+    const lower = String(p).toLowerCase();
+    if (!lower.startsWith(root)) return false;
+    const rest = lower.slice(root.length);
+    return rest === '' || rest.startsWith('\\') || rest.startsWith('/');
+  });
   const officialRunning = list.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
   return !(copyRunning && !officialRunning);
 }
@@ -113,7 +118,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
     const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning ? 'inject' : 'standby';
     return {
-      version: '0.5.1',
+      version: '0.5.2',
       hosted,
       stateDirectory: directory,
       activeMode,
@@ -160,12 +165,13 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     add('version', '版本检查', copyState.stale ? 'warn' : 'ok',
       copyState.stale ? `官方 ${officialVersion ?? '—'}，副本 ${copyVersion ?? '—'}，需重建副本` : `官方与副本一致：${officialVersion ?? '—'}`,
       copyState.stale ? '点副本模式里的「构建 / 重建」' : undefined);
-    const stagedVersion = copyState.update?.staged?.version ?? null;
-    const normalizeVersion = (v) => { const m = String(v ?? '').match(/\d+(?:\.\d+){2,3}/); return m ? m[0].split('.').slice(0, 3).join('.') : null; };
+    const stagedRaw = copyState.update?.staged;
+    const stagedVersion = typeof stagedRaw === 'string' ? (/\d/.test(stagedRaw) ? stagedRaw : null) : stagedRaw?.version ?? null;
+    const normalizeVersion = (v) => String(v ?? '').match(/\d+(?:\.\d+){2,3}/)?.[0] ?? null;
     const currentVersion = normalizeVersion(officialVersion);
-    const stagedPending = stagedVersion && currentVersion && normalizeVersion(stagedVersion) !== currentVersion;
+    const stagedPending = !!stagedRaw && (!stagedVersion || !currentVersion || normalizeVersion(stagedVersion) !== currentVersion);
     add('update', 'Claude 更新', stagedPending ? 'warn' : 'ok',
-      stagedPending ? `已暂存更新 ${stagedVersion}，当前 ${currentVersion}，完成更新后重建副本` : `当前版本 ${currentVersion ?? '—'}，无待完成更新`,
+      stagedPending ? `已暂存更新 ${stagedVersion ?? '（类型 ' + String(stagedRaw) + '）'}，当前 ${currentVersion ?? '—'}，完成更新后重建副本` : `当前版本 ${currentVersion ?? '—'}，无待完成更新`,
       stagedPending ? '在 Claude 内完成更新并重启，再重建副本' : undefined);
 
     if (!config.ui.enabled) {
@@ -317,13 +323,14 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
         if (action === 'build') {
           autoApply.stop();
           await closeDevTools();
+          const catalogs = copyCatalogs();
           let result;
           try {
-            result = copyZh.apply({ catalogs: copyCatalogs(), force: true, log: (...p) => log('copy', ...p) });
+            result = copyZh.apply({ catalogs, force: true, log: (...p) => log('copy', ...p) });
           } finally {
             syncAutoApply();
           }
-          return text({ action, ...result, note: '副本已用当前随包译文重建；若官方版正在运行，建议先正常退出再启动副本。' });
+          return text({ action, ...result, info: catalogs.meta, note: '副本已用当前随包译文重建；若官方版正在运行，建议先正常退出再启动副本。' });
         }
         if (action === 'launch') {
           const exe = copyZh.launch(getConfig().ui.locale);

@@ -97,7 +97,7 @@ test('拦截器：已存在的窗口和新窗口都拿到译文，其他请求�
 
     const status = injector.status();
     assert.ok(status.fulfilled >= 2, `fulfilled=${status.fulfilled}`);
-    assert.ok(status.passed >= 0, `passed=${status.passed}（en-US 请求应被放行）`);
+    assert.ok(status.passed >= 1, `passed=${status.passed}（en-US 请求应被放行，未被当成译文）`);
     assert.equal(status.failed, 0, status.lastError ?? '');
   } finally {
     await cleanup({ injector, probe, edge, server, profile });

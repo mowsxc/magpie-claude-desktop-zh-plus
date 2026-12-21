@@ -125,3 +125,13 @@ test('清理旧译文包：保留当前有效包，删除多余包', () => {
   assert.ok(fs.existsSync(path.join(base, `${good}.json`)));
   assert.ok(!fs.existsSync(path.join(base, `${old}.json`)));
 });
+
+test('清理旧译文包：无有效包时至少保留一个回退', () => {
+  const dir = tmp();
+  const base = path.join(dir, 'catalogs', 'zh-Hans', 'base');
+  const only = writeCatalog(base, { a: '你好' });
+  fs.writeFileSync(path.join(base, `${only}.meta.json`), JSON.stringify({ pluginVersion: '0.0.0' }));
+  const removed = cleanCatalogDir({ directory: dir, locale: 'zh-Hans' });
+  assert.equal(removed.length, 0);
+  assert.ok(fs.existsSync(path.join(base, `${only}.json`)));
+});

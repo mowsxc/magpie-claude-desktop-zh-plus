@@ -272,18 +272,23 @@ public static class RuntimeConsoleBridge {
     static bool OwnedStandardDialog(string windowClass,int ownerPid,int claudePid) {
         return windowClass=="#32770" && ownerPid==claudePid;
     }
-    static HashSet<IntPtr> PriorFileDialogs(int claudePid) {
-        var windows=new HashSet<IntPtr>();
+    static HashSet<(IntPtr handle,long started)> PriorFileDialogs(int claudePid) {
+        var windows=new HashSet<(IntPtr handle,long started)>();
         // Take the exclusion snapshot even for hidden or not yet queryable
         // helpers. Only live, fully verified, visible dialogs may receive input.
         if(!EnumWindows(delegate(IntPtr h,IntPtr unused) {
-            if(OwnedStandardDialog(ClassName(h),(int)Pid(GetWindow(h,4)),claudePid))windows.Add(h);
+            if(OwnedStandardDialog(ClassName(h),(int)Pid(GetWindow(h,4)),claudePid)) {
+                long started=0; try { started=Process.GetProcessById((int)Pid(h)).StartTime.ToUniversalTime().Ticks; } catch { }
+                windows.Add((h,started));
+            }
             return true;
         },IntPtr.Zero))throw new InvalidOperationException("DialogSnapshotFailed");
         return windows;
     }
-    static bool NewCatalogDialog(IntPtr handle,HashSet<IntPtr> prior) {
-        return handle!=IntPtr.Zero && !prior.Contains(handle);
+    static bool NewCatalogDialog(IntPtr handle,HashSet<(IntPtr handle,long started)> prior) {
+        if(handle==IntPtr.Zero)return false;
+        long started=0; try { started=Process.GetProcessById((int)Pid(handle)).StartTime.ToUniversalTime().Ticks; } catch { }
+        return !prior.Contains((handle,started));
     }
     static bool CatalogForeground(Process process,string exe,long started,IntPtr handle,int dialogPid,long dialogStart,string stage) {
         focusStage=stage;
@@ -766,7 +771,7 @@ public static class RuntimeConsoleBridge {
         if(!MatchingTools(Title(handle),(int)Pid(handle),pid) || (watchWindow!=IntPtr.Zero &&
             WindowKind(watchWindow.ToInt64(),pid,process.MainWindowHandle.ToInt64())!=watchKind))return "DevToolsIdentityChanged";
         var priorDialogs=PriorFileDialogs(pid);
-        foreach(IntPtr prior in priorDialogs)if(IsWindowVisible(prior))return "ExistingFileDialog";
+        foreach(var prior in priorDialogs)if(IsWindowVisible(prior.handle))return "ExistingFileDialog";
         // Mark the attempt before sending Enter in case the watcher has to
         // terminate this process before it can read the final JSON result.
         Console.Error.WriteLine("CLAUDE_ZH_SUBMITTING");
@@ -948,7 +953,7 @@ public static class RuntimeConsoleBridge {
         Require(!OwnedStandardDialog("#32770",11,10));
         Require(!OwnedStandardDialog("Chrome_WidgetWin_1",10,10));
         var oldDialog=new IntPtr(10);
-        var beforeSubmit=new HashSet<IntPtr>{oldDialog};
+        var beforeSubmit=new HashSet<(IntPtr handle,long started)>{(oldDialog,123L)};
         // The old handle remains excluded after it becomes visible.
         Require(!NewCatalogDialog(oldDialog,beforeSubmit));
         Require(NewCatalogDialog(new IntPtr(20),beforeSubmit));

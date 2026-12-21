@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ClaudeZhPlus as plugin } from '../index.mjs';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-'));
 
@@ -26,7 +28,7 @@ test('工具表与界面配置', async () => {
     ]);
 
     const status = JSON.parse(await api.tool.claude_zh_plus_status.execute({}));
-    assert.equal(status.version, '0.5.1');
+    assert.equal(status.version, require('../package.json').version);
     assert.equal(status.ui.enabled, true);
     assert.equal(status.ui.autoApply, false);
     assert.deepEqual(Object.keys(status), ['version', 'hosted', 'stateDirectory', 'activeMode', 'runningClaude', 'ui', 'copy', 'logFile']);
@@ -72,4 +74,12 @@ test('运行模式判断容忍非数组输入', async () => {
   assert.equal(shouldAutoApply(null, root), true);
   assert.equal(shouldAutoApply('C:\\Program Files\\WindowsApps\\Claude_19_x64__x\\app\\Claude.exe\n', root), true);
   assert.equal(shouldAutoApply('C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app\\claude.exe\n', root), false);
+});
+
+test('副本路径判断需要目录边界', async () => {
+  const { shouldAutoApply } = await import('../index.mjs');
+  const root = 'C:\\Users\\u\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app';
+  assert.equal(shouldAutoApply([root + '\\claude.exe'], root), false);
+  assert.equal(shouldAutoApply([root + '-old\\claude.exe'], root), true);
+  assert.equal(shouldAutoApply([root + '-old\\claude.exe', 'C:\\Program Files\\WindowsApps\\Claude_19_x64__x\\app\\Claude.exe'], root), true);
 });

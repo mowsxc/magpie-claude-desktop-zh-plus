@@ -104,10 +104,11 @@
   let lastDiag = null;
   let tab = 'home';
 
-  function showTab(name) {
+  function showTab(name, skipAuto = false) {
     tab = name;
     for (const button of document.querySelectorAll('[data-tab]')) button.setAttribute('aria-selected', String(button.dataset.tab === name));
     for (const panel of document.querySelectorAll('[data-panel]')) panel.hidden = panel.dataset.panel !== name;
+    if (skipAuto) return;
     if (name === 'logs') guard(refreshLogs)();
     if (name === 'diag' && !lastDiag) guard(runDiagnose)();
     if (name === 'adv') guard(refreshConfig)();
@@ -200,7 +201,7 @@
     if (needConfirm(button, '修复会重新注入，期间请勿操作。再点一次开始。')) return;
     await busy(button, '修复中…', async () => {
       const result = await callJson('claude_zh_plus_repair', { confirm: 'repair' });
-      showTab('diag');
+      showTab('diag', true);
       showRepair(result);
       await Promise.all([refreshStatus(), runDiagnose()]);
       const bad = (result.steps ?? []).some(step => !step.ok);
@@ -208,7 +209,7 @@
     })();
   }
   for (const id of ['quick-repair', 'diag-repair']) $(id).addEventListener('click', guard(() => runRepair($(id))));
-  $('quick-diag').addEventListener('click', guard(async () => { showTab('diag'); await runDiagnose(); }));
+  $('quick-diag').addEventListener('click', guard(async () => { showTab('diag', true); await runDiagnose(); }));
   $('diag-run').addEventListener('click', busy($('diag-run'), '诊断中…', runDiagnose));
 
   $('ui-sync').addEventListener('click', busy($('ui-sync'), '同步中…', async () => {
@@ -217,8 +218,9 @@
     await refreshStatus();
   }));
   $('ui-prepare').addEventListener('click', busy($('ui-prepare'), '校验中…', async () => {
-    await call('claude_zh_plus_ui', { action: 'prepare' });
-    say('译文已校验');
+    const result = await callJson('claude_zh_plus_ui', { action: 'prepare' });
+    if (result?.error) say(result.error, true);
+    else say('译文已校验');
     await refreshStatus();
   }));
 

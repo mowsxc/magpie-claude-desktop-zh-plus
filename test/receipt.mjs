@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { RECEIPT_SOURCE } from '../lib/payload.mjs';
+import { RECEIPT_SOURCE, buildPayload } from '../lib/payload.mjs';
 
 const marker = 'CLAUDE_ZH_APPLIED_' + 'a'.repeat(32);
 
@@ -9,6 +9,9 @@ test('回执：带引号的标记恰好出现一次（桥接程序硬性要求�
   const src = RECEIPT_SOURCE('zh-Hans', marker);
   assert.equal(src.split('"' + marker + '"').length - 1, 1);
   assert.doesNotThrow(() => new vm.Script('(' + src + ')'));
+  const full = buildPayload({ directory: process.env.TEMP || '.', locale: 'zh-Hans', packageDir: 'C:/Program Files/WindowsApps/Claude_19.39161.4.0_x64__pzs8sxrjxfjjc', externalCatalog: true });
+  const fullMarker = full.marker;
+  assert.equal(full.payload.split('"' + fullMarker + '"').length - 1, 1);
 });
 
 test('回执：页面里放出带 id 的 output 元素，并在控制台打印标记', async () => {

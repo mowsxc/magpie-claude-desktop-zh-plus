@@ -148,7 +148,8 @@ try {
       if ($cancelled) {
         try { $proc.Kill() } catch { }
         $exited=$proc.WaitForExit(5000)
-        $submitted=!$exited -or !$errTask.Wait(1000) -or $errTask.Result.Contains('CLAUDE_ZH_SUBMITTING')
+        $submitted=$false
+        if ($errTask.Wait(2000)) { $submitted=$errTask.Result.Contains('CLAUDE_ZH_SUBMITTING') }
         return [pscustomobject]@{ state=$cancelled; errorKind=$cancelled; applicationPid=$watchPid; applicationStartTicks=$watchStart; scriptSubmitted=$submitted }
       }
       if (!$outTask.Wait(1000)) { return [pscustomobject]@{ state='AdapterError'; errorKind='AdapterOutputIncomplete'; applicationPid=$watchPid; applicationStartTicks=$watchStart } }
@@ -183,6 +184,10 @@ try {
       if ($null -ne $result.$field) { $event[$field]=$result.$field }
     }
     $report.events+=@($event)
+    $report.state=$result.state
+    $report.errorKind=$result.errorKind
+    $report.scriptSubmitted=[bool]$result.scriptSubmitted
+    $report.applicationPid=$result.applicationPid
     Save-Report
     return $result
   }
@@ -294,7 +299,7 @@ try {
   }
   $report.finishedAt=(Get-Date).ToString('o')
   Save-Report
-  @{report=$reportFile;native=$native;mode=$report.mode;selfTestPassed=$true;uiAttempted=($ApplyOnce -or $Watch)} | ConvertTo-Json -Compress
+  @{report=$reportFile;native=$native;mode=$report.mode;selfTestPassed=($selfTest.state -eq 'SelfTestPassed');uiAttempted=($ApplyOnce -or $Watch);state=$report.state;scriptSubmitted=[bool]$report.scriptSubmitted} | ConvertTo-Json -Compress
 } finally {
   if ($script:setupIcon) { $script:setupIcon.Dispose() }
   if ($owned) { $mutex.ReleaseMutex() }

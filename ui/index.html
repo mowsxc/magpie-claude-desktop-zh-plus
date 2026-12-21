@@ -20,10 +20,10 @@
     </div>
   </div>
   <nav class="tabs" role="tablist" aria-label="页面">
-    <button type="button" role="tab" data-tab="home" aria-selected="true">主界面</button>
-    <button type="button" role="tab" data-tab="diag" aria-selected="false">诊断</button>
-    <button type="button" role="tab" data-tab="logs" aria-selected="false">日志</button>
-    <button type="button" role="tab" data-tab="adv" aria-selected="false">设置</button>
+    <button type="button" role="tab" id="tab-home" data-tab="home" aria-controls="panel-home" aria-selected="true">主界面</button>
+    <button type="button" role="tab" id="tab-diag" data-tab="diag" aria-controls="panel-diag" aria-selected="false">诊断</button>
+    <button type="button" role="tab" id="tab-logs" data-tab="logs" aria-controls="panel-logs" aria-selected="false">日志</button>
+    <button type="button" role="tab" id="tab-adv" data-tab="adv" aria-controls="panel-adv" aria-selected="false">设置</button>
   </nav>
 </header>
 
@@ -31,7 +31,7 @@
 <p id="banner" class="banner" role="status" aria-live="polite" hidden></p>
 
 <!-- 主界面：两种模式同时可见、直接操作 -->
-<section data-panel="home">
+<section id="panel-home" role="tabpanel" aria-labelledby="tab-home" data-panel="home">
   <div class="mode-grid">
     <article class="mode" id="mode-copy">
       <div class="mode-head">
@@ -74,7 +74,7 @@
   <p id="overall" class="overall" aria-live="polite"></p>
 </section>
 
-<section data-panel="diag" hidden>
+<section id="panel-diag" role="tabpanel" aria-labelledby="tab-diag" data-panel="diag" hidden>
   <div class="card">
     <div class="card-head"><h2>诊断</h2><span id="diag-summary" class="meta"></span></div>
     <div id="diag-list" class="checks"></div>
@@ -86,7 +86,7 @@
   </div>
 </section>
 
-<section data-panel="logs" hidden>
+<section id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" data-panel="logs" hidden>
   <div class="card">
     <div class="card-head">
       <h2>日志</h2>
@@ -102,7 +102,7 @@
   </div>
 </section>
 
-<section data-panel="adv" hidden>
+<section id="panel-adv" role="tabpanel" aria-labelledby="tab-adv" data-panel="adv" hidden>
   <div class="card">
     <div class="card-head"><h2>译文</h2></div>
     <dl id="ui-info" class="kv"></dl>
