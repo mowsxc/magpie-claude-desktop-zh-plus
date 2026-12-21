@@ -68,6 +68,23 @@ test('Claude 重启后会话变化，重新注入', async () => {
   h.auto.stop();
 });
 
+test('仅有看守会话标记时也能识别同会话已汉化', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhwatchmark-'));
+  const started = '2026-12-21T10:18:30.2730260Z';
+  const tick = isoToTicks(started);
+  const runDir = path.join(dir, 'runtime', 'abc123');
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, 'applied.session.json'), JSON.stringify({
+    state: 'Applied', pid: 26616, startedTicks: String(tick), at: new Date().toISOString()
+  }));
+  const h = makeHarness(dir, [{ pid: 26616, started }]);
+  h.auto.start();
+  await until(() => h.calls.length === 1);
+  assert.equal(h.calls[0].skipClaudeStartedThrough, tick, '按看守标记跳过同会话窗口');
+  assert.equal(h.auto.status().last.state, 'Applied', '识别为已汉化');
+  h.auto.stop();
+});
+
 test('Claude 未运行时不误报已汉化', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhnostale-'));
   fs.writeFileSync(path.join(dir, 'apply-state.json'), JSON.stringify({

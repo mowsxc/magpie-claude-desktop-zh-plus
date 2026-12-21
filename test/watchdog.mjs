@@ -19,8 +19,13 @@ test('host-bound 看守抢锁会等待并校验 owner，而不是依赖 ParentPr
 test('看守用带时间戳的窗口抑制表，避免句柄短暂消失后重复注入', () => {
   assert.match(script, /\$appliedAt=@\{\}/, '存在注入时间戳表');
   assert.match(script, /\$appliedAt\.ContainsKey\(\$key\)[\s\S]{0,160}TotalMilliseconds -lt 60000/, '60 秒内抑制同窗口重复注入');
-  assert.match(script, /\$result\.state -eq 'Applied'\) \{ \$appliedAt\[\$key\]/, '仅确认 Applied 才写入抑制表');
+  assert.match(script, /\$result\.state -eq 'Applied'\) \{[\s\S]{0,40}\$appliedAt\[\$key\]=Get-Date/, '仅确认 Applied 才写入抑制表');
   assert.match(script, /foreach \(\$k in @\(\$appliedAt\.Keys\)\)[\s\S]{0,160}appliedAt\.Remove\(\$k\)/, '定期清理过期抑制项');
+});
+
+test('看守在 Applied 时自落盘会话标记，供宿主重启识别', () => {
+  assert.match(script, /if \(\$result\.state -eq 'Applied'\) \{[\s\S]{0,500}applied\.session\.json/, 'Applied 时写入会话标记');
+  assert.match(script, /startedTicks=\$candidate\.ticks\.ToString\(\)/, '标记包含 Claude 会话启动时刻');
 });
 
 test('启动看守参数仅传 HostProcessId，回归锁修复的触发条件', async () => {

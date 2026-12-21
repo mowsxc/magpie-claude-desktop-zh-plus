@@ -288,7 +288,13 @@ try {
           }
           if ($result.scriptSubmitted -or $result.state -notin @('DeferredNoForegroundClaude','FocusChanged','FocusChangedBeforeExecute','ForegroundActivationDenied','DevToolsNotForeground','ApplicationExited','WindowNotReady','FrontendFocusNotVerified','ConsoleFocusNotVerified','ConsoleValueNotVerified','ConsolePromptNotEmpty','ApplicationIdentityChanged','ExistingFileDialog')) {
             [void]$seen.Add($key)
-            if ($result.state -eq 'Applied') { $appliedAt[$key]=Get-Date }
+            if ($result.state -eq 'Applied') {
+              $appliedAt[$key]=Get-Date
+              try {
+                @{ state='Applied'; pid=$candidate.pid; startedTicks=$candidate.ticks.ToString(); at=(Get-Date).ToUniversalTime().ToString('o') } |
+                  ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path (Split-Path -Parent $report.stopFile) 'applied.session.json') -Encoding UTF8
+              } catch { }
+            }
             Write-Output ($result | ConvertTo-Json -Compress)
           } else {
             Write-Output (@{state='WaitingForClaude';applicationPid=$candidate.pid} | ConvertTo-Json -Compress)

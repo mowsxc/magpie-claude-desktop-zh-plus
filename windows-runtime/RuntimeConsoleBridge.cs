@@ -827,7 +827,10 @@ public static class RuntimeConsoleBridge {
             catch(ElementNotAvailableException) { Thread.Sleep(200); continue; }
             if(acknowledged) {
                 // Close only the exact DevTools window opened by this invocation.
-                if(ownsTools && Pid(GetForegroundWindow())==pid && EmptyPrompt(value.Current.Value) && IsWindowVisible(handle) && MatchingTools(Title(handle),(int)Pid(handle),pid))
+                // Foreground may have moved to another window after the catalog
+                // picker closed, so do not require it to still be Claude; the
+                // ownership marker and matching title/pid are sufficient.
+                if(ownsTools && IsWindowVisible(handle) && MatchingTools(Title(handle),(int)Pid(handle),pid))
                     PostMessage(handle,0x10,IntPtr.Zero,IntPtr.Zero);
                 return "Applied";
             }

@@ -28,6 +28,14 @@ test('桥接程序用 .NET Framework 4 编译器通过编译并自测', { timeou
   assert.ok(parsed.cases >= 100);
 });
 
+test('注入成功后仅关闭本次拥有的 DevTools，不依赖前台进程', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'integrations/windows-runtime/RuntimeConsoleBridge.cs'), 'utf8');
+  const close = src.match(/if\(ownsTools &&[^\n]*\)\s*\n\s*PostMessage\(handle,0x10/);
+  assert.ok(close, '存在关闭自有 DevTools 的逻辑');
+  assert.doesNotMatch(close[0], /Pid\(GetForegroundWindow\(\)\)/, '关闭条件不依赖前台是否仍是 Claude');
+  assert.match(close[0], /MatchingTools\(Title\(handle\)/, '仍校验关闭目标是 Claude 的 DevTools');
+});
+
 test('两份桥接源码字节一致', () => {
   const a = fs.readFileSync(path.join(ROOT, 'integrations/windows-runtime/RuntimeConsoleBridge.cs'));
   const b = fs.readFileSync(path.join(ROOT, 'windows-runtime/RuntimeConsoleBridge.cs'));

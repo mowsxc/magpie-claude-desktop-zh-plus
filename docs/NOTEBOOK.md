@@ -49,6 +49,26 @@
 - 过渡：从旧版本升级首次运行没有 apply-state.json，会安全注入一次（payload RECEIPT 对 alreadyActive 也输出 Applied）后写入，之后更新不再重复。
 - 测试：`test/persist-state.mjs`（4 项）。全量 54/54 通过。
 
+## 2026-12-21 Magpie 重启后重复弹文件框 / DevTools 残留
+
+### 现象
+- Magpie 重启后检测到 Claude 运行，但对已是中文的窗口又走 `LoadingLanguage → CatalogDialogNotAvailable → Applied`，
+  反复弹 catalog 文件框；注入成功后 DevTools 控制台窗口仍残留不关。
+
+### 根因
+1. apply-state.json 只在插件进程收到 watcher stdout 回调时才写。Magpie 重启瞬间回调丢失，新实例 boot 时 apply-state 不存在，
+   restored 不生效 → 对已中文窗口重新注入。
+2. 桥接关闭 DevTools 的条件含 `Pid(GetForegroundWindow())==pid`；文件框关闭后前台可能已切走，条件不满足 → DevTools 残留。
+
+### 修复（0.5.5）
+- 看守脚本注入成功后，自己把 `{state, pid, startedTicks, at}` 写到 `runtime/<run>/applied.session.json`，
+  不依赖插件进程存活或 stdout 回调。
+- 插件 boot 扫描所有 runtime 目录的 applied.session.json，若其中有 Applied 记录的 startedTicks 覆盖当前 Claude 会话，
+  视为已汉化：恢复 last=Applied、把 skipTicks 设为当前会话，跳过重复注入。
+- 桥接 Applied 后无条件关闭本次拥有的 DevTools（ownsTools + 标题/PID 校验），不再要求前台仍是 Claude，避免误伤用户自有窗口。
+- 测试：`test/persist-state.mjs` 新增"仅有看守标记时识别"；`test/watchdog.mjs` 新增会话标记断言；
+  `test/bridge-compile.mjs` 新增 DevTools 关闭条件断言。全量 57/57 通过，桥接真实编译+自测通过。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
