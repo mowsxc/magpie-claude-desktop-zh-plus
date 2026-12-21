@@ -85,6 +85,17 @@
 - 插件端 tickCoverage 也加 1 秒容差（applied.session.json 与 apply-state 的 ticks 比对）。
 - 测试：persist-state 用 tick+7 模拟精度差；watchdog 断言容差存在。全量 58/58 通过。
 
+## 2026-12-21 "更新了却没生效"排查结论（重要）
+
+- 现象：推送 0.5.6 后用户仍看到旧行为（无容差、重复弹文件框）。
+- 真相：本地 Magpie 插件安装目录 `~/.config/magpie/plugins/node_modules/magpie-claude-desktop-zh-plus`
+  仍是 **0.5.5**，`scripts/test-runtime-autoload.ps1` 无容差补丁；且该目录的 `plugins/bun.lock`
+  把依赖锁定在提交 `c8febf7`（=0.5.5），sha512 也是旧的。
+- 远端 GitHub HEAD 已是 `dcfeedb`（0.5.6），脚本含 `+ 10000000` 容差，版本与译文包绑定均为 0.5.6。
+- 结论：**代码修复有效，但本地 Magpie 从未装到 0.5.6**。必须在 Magpie 里真正更新/重装插件、
+  刷新 bun.lock 到最新提交后，重启看守才会生效。不要再根据旧实例的日志误判代码无效。
+- 排查口诀：先比对 `已安装目录/package.json` 与 `bun.lock 锁定 commit` 和远端 HEAD，三者一致才谈行为验证。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
