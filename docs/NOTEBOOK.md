@@ -128,6 +128,25 @@
 - 首轮补 20 条（用户点名两句 + 开发者菜单全组 + Auto memory 核心文案），base 64602→64614 key。
 - 测试：随包译文完整性（中文存在、hash/版本一致）。全量 59/59 通过。
 
+## 2026-12-21 开发者菜单深层项中文化（副本模式）
+
+### 现象
+- 用户贴出五项 DevTools 菜单仍是英文：Enable Main Process Debugger / Record Performance Trace /
+  Record Rendering Trace (rolling) / Write Main Process Heap Snapshot / Record Memory Trace (auto-stop)。
+
+### 根因
+- 这些是 Electron **主进程**硬编码 label（`label:\`...\`` / `x8c()` 返回 `{label:"..."}`），
+  不经过 i18n catalog，译文包（payload 只拦渲染进程 fetch）覆盖不到。上一轮补译没包含它们。
+
+### 修复（0.5.8）
+- 确认这些 label 在 `app.asar` 的 `.vite/build/index.chunk-e1eazldm.js`，每项恰好出现 1 次。
+- exe 完整性表只锁 `ion-dist.asar`，不锁 `app.asar` → 改副本的 app.asar 无需改 exe 哈希。
+- `packAsar` 新增通用精确替换 `patches`（`{path,from,to}`，每 from 必须恰好 1 次命中）。
+- 新增 `patchMainAppMenu(app)`：副本构建时对 app.asar 菜单 chunk 做 5 项 label 中文化（幂等：已有中文则跳过）。
+- 实测：对现有副本就地 patch，五项全中文、英文消失、asar 可解析、副本一致性正常、exe 哈希匹配。
+- 注意：这只对**副本模式**生效（官方注入模式碰不到主进程）。
+- 测试：通用替换（命中 0/多次报错）、五项 label 表覆盖。全量 61/61 通过。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

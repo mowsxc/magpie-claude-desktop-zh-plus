@@ -74,3 +74,58 @@ test('副本状态包含官方更新信息', () => {
   assert.ok('staged' in s.update);
   assert.ok('appliedTimes' in s.update);
 });
+
+function makeAsarWithText(file, relPath, text) {
+  const js = Buffer.from(text, 'utf8');
+  const parts = relPath.split('/').filter(Boolean);
+  const leaf = parts.pop();
+  let node = { files: {} };
+  let cursor = node;
+  for (const part of parts) { cursor.files[part] = { files: {} }; cursor = cursor.files[part]; }
+  cursor.files[leaf] = { size: js.length, offset: '0' };
+  let jsonText = JSON.stringify(node);
+  while (Buffer.byteLength(jsonText) % 4 !== 2) jsonText += ' ';
+  const jsonSize = Buffer.byteLength(jsonText);
+  const base = jsonSize + 18;
+  const out = Buffer.alloc(base + js.length);
+  out.writeUInt32LE(4, 0);
+  out.writeUInt32LE(jsonSize + 10, 4);
+  out.writeUInt32LE(jsonSize + 6, 8);
+  out.writeUInt32LE(jsonSize, 12);
+  out.write(jsonText, 16, 'utf8');
+  js.copy(out, base);
+  fs.writeFileSync(file, out);
+}
+
+test('packAsar 通用精确替换：每个 from 恰好一次，命中 0 或多次报错', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-patch-'));
+  const src = path.join(dir, 'app.asar');
+  const out = path.join(dir, 'new.asar');
+  const rel = 'menu.js';
+  makeAsarWithText(src, rel, 'a("Enable Main Process Debugger"); b("Record Performance Trace");');
+  const res = packAsar(src, out, {
+    patches: [
+      { path: rel, from: 'Enable Main Process Debugger', to: '启用主进程调试器' },
+      { path: rel, from: 'Record Performance Trace', to: '记录性能跟踪' },
+    ]
+  });
+  assert.equal(res.patched, 0);
+  const packed = parseAsar(out);
+  const entry = packed.header.files[rel];
+  const text = fs.readFileSync(out).subarray(packed.base + Number(entry.offset), packed.base + Number(entry.offset) + entry.size).toString('utf8');
+  assert.match(text, /启用主进程调试器/);
+  assert.match(text, /记录性能跟踪/);
+  assert.doesNotMatch(text, /Enable Main Process Debugger/);
+  assert.throws(() => packAsar(src, path.join(dir, 'bad.asar'), {
+    patches: [{ path: rel, from: '不存在', to: 'x' }]
+  }), /want 1 hit/);
+});
+
+test('开发者菜单五项 label 都有中文替换', () => {
+  const src = fs.readFileSync(new URL('../lib/copy/zh.js', import.meta.url), 'utf8');
+  for (const zh of ['启用主进程调试器', '记录性能跟踪', '记录渲染跟踪', '写入主进程堆快照', '记录内存跟踪']) {
+    assert.ok(src.includes(zh), zh + ' 在替换表中');
+  }
+  assert.match(src, /app\.asar/);
+  assert.match(src, /patchMainAppMenu/);
+});
