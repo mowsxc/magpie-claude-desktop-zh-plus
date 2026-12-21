@@ -131,7 +131,8 @@
     $('ui-apply').hidden = !ui.enabled;
     renderRows($('inject-info'), [
       ['最近注入', last ? last.state + (last.error ? ' · ' + last.error : '') : '—'],
-      ['自动汉化', !ui.enabled ? '关' : auto.running ? '开' : '未运行']
+      ['守护', !ui.enabled ? '关' : auto.standby ? '待命（其他宿主）' : auto.running ? '运行中' : '未运行'],
+      ['运行目录', auto.runtime?.dirs ? `${auto.runtime.dirs} 个（7 天自动清理）` : '—']
     ]);
     renderRows($('ui-info'), [
       ['语言', LOCALES[ui.locale] ?? ui.locale],

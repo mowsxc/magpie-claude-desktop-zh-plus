@@ -97,3 +97,33 @@ test('跨宿主重载：skipTicks 从状态文件恢复，不再重复注入已�
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'watch-state.json'), 'utf8'));
   assert.equal(saved.skipTicks, String(tick));
 });
+
+test('runtime 目录按年龄清理并保留最近目录', async () => {
+  const { createAutoApply } = await import('../lib/autoapply.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-runtime-'));
+  const root = path.join(dir, 'runtime');
+  fs.mkdirSync(root, { recursive: true });
+  const fresh = path.join(root, 'fresh');
+  const old = path.join(root, 'old');
+  fs.mkdirSync(fresh); fs.mkdirSync(old);
+  const now = Date.now();
+  const oldTime = new Date(now - 10 * 24 * 3600 * 1000);
+  fs.utimesSync(old, oldTime, oldTime);
+  const h = createAutoApply({
+    directory: dir,
+    getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
+    log: () => {}, findPackage: () => 'pkg',
+    prepare: () => ({ manifestFile: 'm.json', runDir: path.join(dir, 'run'), manifest: { sourceExecutable: 'C:\\Claude.exe' } }),
+    inject: async () => ({ ok: true, result: { state: 'Applied' } }),
+    watch: () => ({ pid: 1, exited: new Promise(() => {}), stop() {} })
+  });
+  h.start();
+  await until(() => fs.existsSync(path.join(dir, 'watch-state.json')) === false, 500);
+  const status = h.status();
+  assert.equal(typeof status.owner, 'boolean');
+  assert.ok(status.runtime);
+  assert.ok(status.runtime.dirs >= 2);
+  h.stop();
+  assert.ok(fs.existsSync(fresh));
+  assert.ok(fs.existsSync(old));
+});

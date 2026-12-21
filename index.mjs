@@ -113,7 +113,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
     const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning ? 'inject' : 'standby';
     return {
-      version: '0.4.7',
+      version: '0.4.8',
       hosted,
       stateDirectory: directory,
       activeMode,
@@ -159,12 +159,13 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       add('ui', '界面汉化', 'off', '开关已关闭');
     } else {
       const info = refreshUi();
-      add('catalog', '中文译文', info.error ? 'bad' : 'ok', info.error ?? `已校验，${info.baseKeys ?? 0} 条词条，包版本 ${info.catalogPluginVersion ?? '未标注'}，哈希 ${info.baseHash?.slice(0, 12) ?? '—'}`, info.error ? '点「一键修复」重新同步译文' : undefined);
+      add('catalog', '中文译文', info.error ? 'bad' : 'ok', info.error ?? `已翻译 ${info.translatedKeys ?? 0} / 保留英文 ${info.preservedKeys ?? 0} / 合计 ${info.baseKeys ?? 0}，包版本 ${info.catalogPluginVersion ?? '未标注'}，哈希 ${info.baseHash?.slice(0, 12) ?? '—'}`, info.error ? '点「一键修复」重新同步译文' : undefined);
       const auto = autoApply.status();
       if (!config.ui.autoApply) add('guard', '自动汉化守护', 'off', '配置里关闭了自动注入，只能手动应用');
       else if (!auto.running) add('guard', '自动汉化守护', 'bad', '没有运行，Claude 重启后不会自动汉化', '点「一键修复」或重新打开界面汉化开关');
       else if (auto.standby) add('guard', '自动汉化守护', 'warn', '另一个进程持有自动汉化锁（可能是旧的 autoload 脚本），本插件处于备用');
-      else add('guard', '自动汉化守护', 'ok', 'Claude 启动后自动注入');
+      else add('guard', '自动汉化守护', 'ok', auto.owner ? 'Claude 启动后自动注入' : '另一个宿主持有守护锁，本宿主待命');
+      add('runtime', '运行目录', 'ok', `${auto.runtime?.dirs ?? 0} 个目录，保留最近 3 个，超过 7 天自动清理`);
       if (auto.last) {
         const ok = auto.last.state === 'Applied';
         add('last', '最近一次注入', ok ? 'ok' : 'bad', `${auto.last.state}（尝试 ${auto.last.attempts} 次）${auto.last.error ? '：' + auto.last.error : ''}`, ok ? undefined : '点「一键修复」：会先关掉残留的开发者工具窗口再重试');
@@ -309,7 +310,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
           } finally {
             syncAutoApply();
           }
-          return text({ action, ...result });
+          return text({ action, ...result, note: '副本已用当前随包译文重建；若官方版正在运行，建议先正常退出再启动副本。' });
         }
         if (action === 'launch') {
           const exe = copyZh.launch(getConfig().ui.locale);
@@ -361,6 +362,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     }
   };
 
+  if (getConfig().ui.enabled) refreshUi();
   syncAutoApply();
 
   const dashboard = createConsole({ tools, log, embed: hosted });
