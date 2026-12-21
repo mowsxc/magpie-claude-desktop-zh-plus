@@ -75,7 +75,7 @@ test('仅有看守会话标记时也能识别同会话已汉化', async () => {
   const runDir = path.join(dir, 'runtime', 'abc123');
   fs.mkdirSync(runDir, { recursive: true });
   fs.writeFileSync(path.join(runDir, 'applied.session.json'), JSON.stringify({
-    state: 'Applied', pid: 26616, startedTicks: String(tick), at: new Date().toISOString()
+    state: 'Applied', pid: 26616, startedTicks: String(tick + 7n), at: new Date().toISOString()
   }));
   const h = makeHarness(dir, [{ pid: 26616, started }]);
   h.auto.start();

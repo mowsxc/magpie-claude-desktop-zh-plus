@@ -257,7 +257,9 @@ try {
           if ($_.Path -ne $bundle.sourceExecutable) { return }
           $ticks=$_.StartTime.ToUniversalTime().Ticks
           if ($_.MainWindowHandle -ne 0) {
-            @{ pid=$_.Id; ticks=$ticks; main=$_.MainWindowHandle.ToInt64(); fresh=($ticks -ge $before -and $ticks -gt $SkipClaudeStartedThrough) }
+            # .NET StartTime.Ticks can differ from the JS-computed skipTicks by
+            # sub-microsecond precision; allow 1s before treating it as a new session.
+            @{ pid=$_.Id; ticks=$ticks; main=$_.MainWindowHandle.ToInt64(); fresh=($ticks -ge $before -and $ticks -gt ($SkipClaudeStartedThrough + 10000000)) }
           }
         } catch { }
       })

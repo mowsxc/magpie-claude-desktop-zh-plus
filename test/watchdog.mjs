@@ -28,6 +28,11 @@ test('看守在 Applied 时自落盘会话标记，供宿主重启识别', () =>
   assert.match(script, /startedTicks=\$candidate\.ticks\.ToString\(\)/, '标记包含 Claude 会话启动时刻');
 });
 
+test('skipTicks 判断带容差，避免 .NET/JS ticks 亚秒精度差导致误判为新会话', () => {
+  assert.match(script, /SkipClaudeStartedThrough\s*\+\s*\d+/, 'fresh 判断对 SkipClaudeStartedThrough 加容差');
+  assert.match(script, /fresh=\(\$ticks -ge \$before -and \$ticks -gt \(?\$SkipClaudeStartedThrough \+/, '容差用于 fresh 判断');
+});
+
 test('启动看守参数仅传 HostProcessId，回归锁修复的触发条件', async () => {
   const { startWatcher } = await import('../lib/automation.mjs');
   assert.match(startWatcher.toString(), /'-HostProcessId'/, '看守以 host 身份绑定');

@@ -69,6 +69,22 @@
 - 测试：`test/persist-state.mjs` 新增"仅有看守标记时识别"；`test/watchdog.mjs` 新增会话标记断言；
   `test/bridge-compile.mjs` 新增 DevTools 关闭条件断言。全量 57/57 通过，桥接真实编译+自测通过。
 
+## 2026-12-21 更新后仍弹文件框：ticks 精度差根因
+
+### 现象
+- 升到 0.5.5 后，日志已有 `watch-restored`（skipTicks 正确设为当前会话值），但看守仍执行 LoadingLanguage → CatalogDialogNotAvailable 弹文件框。
+
+### 根因（确凿）
+- `.NET Get-Process.StartTime.Ticks` 与 JS `isoToTicks(CIM CreationDate)` 对同一 Claude 会话相差 7 个 tick：
+  .NET = ...267，JS = ...260（CIM ISO 被截断到 .2730260，而 Get-Process 是 .2730267）。
+- 脚本 fresh 判断是 `$ticks -gt $SkipClaudeStartedThrough`，267 > 260 → 判为新会话 → 重新注入已中文窗口。
+- 端到端实测：真实 ticks=...267、skipTicks=...260，加 1 秒容差后 FRESH=False。
+
+### 修复（0.5.6）
+- 脚本 fresh 判断改为 `$ticks -gt ($SkipClaudeStartedThrough + 10000000)`（1 秒容差）。
+- 插件端 tickCoverage 也加 1 秒容差（applied.session.json 与 apply-state 的 ticks 比对）。
+- 测试：persist-state 用 tick+7 模拟精度差；watchdog 断言容差存在。全量 58/58 通过。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
