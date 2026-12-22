@@ -7,6 +7,14 @@
   const sessionFile = '.runtime-session/current.js';
   const validToken = value => /^[a-f0-9]{64}$/.test(value || '');
   const parseURL = address => { try { return new URL(address); } catch { return undefined; } };
+  const STALE_MS = 12000;
+  // 官方 magpie page 同款机制：host 每几秒刷新 ts；ts 停止更新说明是死宿主，等新实例。
+  function freshSession(s) {
+    if (typeof s === 'string') return true; // 兼容旧格式（无 ts）
+    if (typeof s?.ts !== 'number') return true;
+    if (s.beat === false) return true;
+    return Math.abs(Date.now() - s.ts) < STALE_MS;
+  }
 
   function readSession() {
     return new Promise(resolve => {
@@ -29,7 +37,12 @@
     retry.hidden = true;
     status.textContent = '正在连接插件…';
     for (let attempt = 0; attempt < 12; attempt++) {
-      const url = parseURL(await readSession());
+      const session = await readSession();
+      if (!freshSession(session)) {
+        if (attempt < 11) await new Promise(resolve => setTimeout(resolve, 1000));
+        continue;
+      }
+      const url = parseURL(typeof session === 'string' ? session : session?.url);
       if (url?.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port && url.pathname === '/' &&
           !url.username && !url.password && !url.search) {
         const token = new URLSearchParams(url.hash.slice(1)).get('token');
