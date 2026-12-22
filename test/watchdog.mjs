@@ -23,9 +23,9 @@ test('看守用带时间戳的窗口抑制表，避免句柄短暂消失后重�
   assert.match(script, /foreach \(\$k in @\(\$appliedAt\.Keys\)\)[\s\S]{0,160}appliedAt\.Remove\(\$k\)/, '定期清理过期抑制项');
 });
 
-test('看守在 Applied 时自落盘会话标记，供宿主重启识别', () => {
-  assert.match(script, /if \(\$result\.state -eq 'Applied'\) \{[\s\S]{0,500}applied\.session\.json/, 'Applied 时写入会话标记');
-  assert.match(script, /startedTicks=\$candidate\.ticks\.ToString\(\)/, '标记包含 Claude 会话启动时刻');
+test('看守不再写独立会话标记，状态统一由宿主 apply-state.json 管理', () => {
+  assert.doesNotMatch(script, /applied\.session\.json/, '已移除重复状态文件');
+  assert.match(script, /if \(\$result\.state -eq 'Applied'\) \{ \$appliedAt\[\$key\]=Get-Date \}/, '仅维护内存抑制表');
 });
 
 test('skipTicks 判断带容差，避免 .NET/JS ticks 亚秒精度差导致误判为新会话', () => {

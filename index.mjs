@@ -141,7 +141,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const copyState = copyZh.status();
     const autoState = autoApply.status();
     return {
-      version: '0.5.28',
+      version: '0.5.29',
       hosted,
       stateDirectory: directory,
       activeMode,
@@ -234,6 +234,17 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const config = getConfig();
     const steps = [];
     const step = (name, ok, detail = '') => steps.push({ name, ok, detail });
+
+    const paths = runningClaudePaths();
+    const copyRoot = String(copyZh.patchedApp()).toLowerCase();
+    const copyRunning = paths.some((p) => { const l = String(p).toLowerCase(); return l.startsWith(copyRoot) && (l.slice(copyRoot.length) === '' || l.slice(copyRoot.length).startsWith('\\') || l.slice(copyRoot.length).startsWith('/')); });
+    if (copyRunning) {
+      // 副本模式启动即中文，不经过注入；只同步译文并提示重建。
+      let info = refreshUi();
+      if (info.error) { try { syncCatalogs({ directory, locale: config.ui.locale, log }); info = refreshUi(); } catch {} }
+      step('中文译文', !info.error, info.error ?? (info.baseKeys ? `${info.baseKeys} 条词条，副本已内置，如需更新请点「构建 / 重建」` : '已就绪'));
+      return { steps };
+    }
 
     await closeDevTools();
     step('关闭残留的开发者工具窗口', true);
