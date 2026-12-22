@@ -10,3 +10,6 @@ docs/NOTEBOOK.md
 
 # 本地沙箱验证目录，不上传
 .sandbox/
+
+# 本地重构规格，不上传
+REFACTOR.md

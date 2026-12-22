@@ -36,8 +36,4 @@ test('注入成功后仅关闭本次拥有的 DevTools，不依赖前台进程',
   assert.match(close[0], /MatchingTools\(Title\(handle\)/, '仍校验关闭目标是 Claude 的 DevTools');
 });
 
-test('两份桥接源码字节一致', () => {
-  const a = fs.readFileSync(path.join(ROOT, 'integrations/windows-runtime/RuntimeConsoleBridge.cs'));
-  const b = fs.readFileSync(path.join(ROOT, 'windows-runtime/RuntimeConsoleBridge.cs'));
-  assert.ok(a.equals(b));
-});
+

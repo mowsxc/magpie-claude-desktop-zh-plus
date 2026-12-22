@@ -141,7 +141,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const copyState = copyZh.status();
     const autoState = autoApply.status();
     return {
-      version: '0.5.27',
+      version: '0.5.28',
       hosted,
       stateDirectory: directory,
       activeMode,
@@ -202,11 +202,12 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       stagedPending ? `已暂存更新 ${stagedVersion ?? '（类型 ' + String(stagedRaw) + '）'}，当前 ${currentVersion ?? '—'}，完成更新后重建副本` : `当前版本 ${currentVersion ?? '—'}，无待完成更新`,
       stagedPending ? '在 Claude 内完成更新并重启，再重建副本' : undefined);
 
+    // 译文完整性对两种模式都重要，不能因界面汉化开关关闭而跳过。
+    const info = refreshUi();
+    add('catalog', '中文译文', info.error ? 'bad' : 'ok', info.error ?? `已翻译 ${info.translatedKeys ?? 0} / 保留英文 ${info.preservedKeys ?? 0} / 合计 ${info.baseKeys ?? 0}，包版本 ${info.catalogPluginVersion ?? '未标注'}，哈希 ${info.baseHash?.slice(0, 12) ?? '—'}`, info.error ? '点「一键修复」重新同步译文' : undefined);
     if (!config.ui.enabled) {
       add('ui', '界面汉化', 'off', '开关已关闭');
     } else {
-      const info = refreshUi();
-      add('catalog', '中文译文', info.error ? 'bad' : 'ok', info.error ?? `已翻译 ${info.translatedKeys ?? 0} / 保留英文 ${info.preservedKeys ?? 0} / 合计 ${info.baseKeys ?? 0}，包版本 ${info.catalogPluginVersion ?? '未标注'}，哈希 ${info.baseHash?.slice(0, 12) ?? '—'}`, info.error ? '点「一键修复」重新同步译文' : undefined);
       const auto = autoApply.status();
       if (copyRunning) {
         // 副本模式启动即中文，不经过注入守护；这些检查不适用。

@@ -1,8 +1,11 @@
 (async () => {
   const status = document.getElementById('status');
   const retry = document.getElementById('retry');
-  const embedded = globalThis.parent && globalThis.parent !== globalThis;
-  if (embedded) globalThis.parent.postMessage({ magpie: 1, id: 96001, method: 'hello' }, '*');
+  // 官方 bridge：先应答 magpie.ready（10 秒窗口），同时把主题/语言交给 bridge 处理。
+  // 没有 bridge（独立打开）时超时继续，不影响本地控制台跳转。
+  try {
+    await Promise.race([globalThis.magpie?.ready, new Promise(r => setTimeout(r, 1500))]);
+  } catch { /* 没有 bridge */ }
 
   const sessionFile = '.runtime-session/current.js';
   const validToken = value => /^[a-f0-9]{64}$/.test(value || '');

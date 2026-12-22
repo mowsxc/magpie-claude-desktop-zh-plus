@@ -81,3 +81,11 @@ test('page 与插件列表图标视觉一致（同为“中”字图标）', () 
   const svg = Buffer.from(b64, 'base64').toString('utf8');
   assert.ok(svg.includes('中'), '插件列表图标 SVG 含“中”字');
 });
+
+test('启动器接入官方 bridge 并等待 magpie.ready，不再自造握手', () => {
+  const page = fs.readFileSync(new URL('../page/index.html', import.meta.url), 'utf8');
+  const boot = fs.readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  assert.match(page, /_magpie\/bridge\.js/, '引入官方 bridge');
+  assert.match(boot, /magpie\?\.ready/, '等待 magpie.ready');
+  assert.doesNotMatch(boot, /method: 'hello'/, '不再自造 96001 握手');
+});

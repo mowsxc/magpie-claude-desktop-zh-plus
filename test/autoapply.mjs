@@ -153,3 +153,26 @@ test('runtime 目录超过保留数时立即清理', async () => {
   h.stop();
   assert.ok(fs.readdirSync(runtime).length <= 4);
 });
+
+test('boot 中途 stop 后不启动孤儿 watcher（generation 作废）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhgen-'));
+  const watches = [];
+  let resolvePrepare;
+  let prepareGate = new Promise(r => { resolvePrepare = r; });
+  const auto = createAutoApply({
+    directory: dir,
+    getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
+    log: () => {},
+    findPackage: () => 'pkg',
+    prepare: async () => { await prepareGate; return { manifestFile: 'm.json', runDir: path.join(dir, 'run'), manifest: { sourceExecutable: 'C:\\Claude.exe' } }; },
+    inject: async () => ({ ok: true, result: { state: 'Applied' } }),
+    listMains: async () => [],
+    watch: () => { watches.push(1); return { pid: 1, exited: new Promise(() => {}), stop() {} }; }
+  });
+  auto.start();
+  await wait(100);
+  auto.stop();
+  resolvePrepare();
+  await wait(500);
+  assert.equal(watches.length, 0, 'stop 后不再启动 watcher');
+});
