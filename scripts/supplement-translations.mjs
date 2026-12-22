@@ -41,6 +41,12 @@ const TRANSLATIONS = new Map([
   ['Your organization has turned off Developer Mode, so extensions can’t be installed from a folder.', '你的组织已关闭开发者模式，因此无法从文件夹安装扩展。'],
 ]);
 
+// 已知 key 的译文修正：覆盖已有值（Setup 与 Settings 都译"设置"会误导，
+// 这个 Setup 用在桌面端开发者模式的第三方推理配置场景，改为"配置"）。
+const OVERRIDES = new Map([
+  ['dvr19kcO16', '配置'],
+]);
+
 function collectSecrets() {
   const pkg = findClaudePackage();
   if (!pkg) return {};
@@ -96,6 +102,10 @@ function main() {
     if (!(k in map)) additions[k] = zh;
   }
   Object.assign(map, additions);
+  let overridden = 0;
+  for (const [k, zh] of OVERRIDES) {
+    if (map[k] !== zh) { map[k] = zh; overridden += 1; }
+  }
   const json = JSON.stringify(map);
   const hash = sha256(json);
   const target = path.join(BASE_DIR, `${hash}.json`);
@@ -112,7 +122,7 @@ function main() {
       try { fs.unlinkSync(path.join(BASE_DIR, name + '.meta.json')); } catch { /* 无 meta */ }
     }
   }
-  console.log(JSON.stringify({ added: Object.keys(additions).length, missingSource, total: meta.keys, hash, file: path.basename(target) }, null, 2));
+  console.log(JSON.stringify({ added: Object.keys(additions).length, overridden, missingSource, total: meta.keys, hash, file: path.basename(target) }, null, 2));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) main();

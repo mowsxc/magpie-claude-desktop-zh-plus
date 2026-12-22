@@ -152,3 +152,12 @@ test('随包译文：目标句与开发者菜单已补译且 hash/版本一致',
   assert.ok(Object.values(verified.map).some((v) => v === '显示开发者工具'));
   assert.ok(Object.values(verified.map).every((v) => typeof zh(v) === 'boolean'));
 });
+
+test('Setup 与 Settings 译文区分：Setup(第三方推理配置)不译作"设置"', () => {
+  const dir = fileURLToPath(new URL('../catalogs/zh-Hans/base', import.meta.url));
+  const verified = loadVerified(dir);
+  assert.ok(verified);
+  // Settings 保持"设置"，Setup(dvr19kcO16) 必须是"配置"，避免头像菜单两个"设置"误导
+  assert.equal(verified.map['D3idYvSLF9'], '设置');
+  assert.equal(verified.map['dvr19kcO16'], '配置');
+});

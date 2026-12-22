@@ -220,6 +220,26 @@
 - 注意：只翻了当前公告触发的 oldServers 条目；其它 SSH key exchange 等配置项未翻（未触发）。
 - 测试：报告补丁表断言 + 真实副本正文中文。全量 65/65 通过。
 
+## 2026-12-22 Setup/Settings 译名区分
+
+### 现象
+- 用户截图头像菜单出现两个"设置"，误导。用户指出：Settings→设置，但 Setup（桌面端开发者模式的第三方推理配置）
+  不应也译"设置"，应为"配置"。
+
+### 根因
+- 中文包里 `dvr19kcO16`(en:"Setup") 被译成"设置"，与 Settings 的 `D3idYvSLF9` 撞车。
+- 该 key 用在 index-DHSpQ2zy.js（Wrench 图标 + "Managed by your organization" 旁的按钮，
+  即第三方推理配置场景）和 c71860c77.js（配置导入）。
+
+### 修复（0.5.13）
+- supplement-translations.mjs 新增 OVERRIDES（按 key 覆盖已有译文）：`dvr19kcO16` → "配置"。
+- 其它 Setup key（5AwWZZz2hn"配置"、QUdznM2EDw"初始设置"、AlyB8yWbqt"开始设置"）本就没撞车，保持。
+- 测试：Settings 仍"设置"、Setup 为"配置"。全量 66/66 通过。
+
+### 译名约定（重要）
+- Settings = 设置（应用偏好设置）
+- Setup = 配置（桌面端开发者模式的第三方推理/网关配置流程），不译"设置"以免误导。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
