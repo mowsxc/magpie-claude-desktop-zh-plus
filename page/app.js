@@ -47,19 +47,13 @@
           !url.username && !url.password && !url.search) {
         const token = new URLSearchParams(url.hash.slice(1)).get('token');
         if (validToken(token)) {
-          // 插件更新后 session 里可能还是旧实例的 URL（端口已失效），先探测可达性；
-          // 不可达就继续轮询，等新实例写入新 URL，避免跳到死端口导致 Failed to fetch。
-          let alive = false;
-          try {
-            const res = await fetch(url.origin + '/', { cache: 'no-store', signal: AbortSignal.timeout(1500) });
-            alive = res.ok;
-          } catch { /* 旧端口不可达 */ }
-          if (alive) {
-            try { sessionStorage.removeItem('claude-zh-plus-boot-reloads'); } catch { /* 忽略 */ }
-            url.hash = new URLSearchParams({ token, frame: '1' });
-            location.replace(url.href);
-            return;
-          }
+          // 这个 page 是 sandbox iframe（connect-src 'none'），不能 fetch 探测端口。
+          // 新鲜度已由 freshSession 用 ts/beat 判断（官方 magpie page 同款机制）：
+          // ts 停止更新的死宿主 session 会在上面被跳过，这里拿到的就是活跃实例。
+          try { sessionStorage.removeItem('claude-zh-plus-boot-reloads'); } catch { /* 忽略 */ }
+          url.hash = new URLSearchParams({ token, frame: '1' });
+          location.replace(url.href);
+          return;
         }
       }
       if (attempt < 11) await new Promise(resolve => setTimeout(resolve, 1000));

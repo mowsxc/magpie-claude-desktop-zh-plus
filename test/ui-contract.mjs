@@ -58,10 +58,11 @@ test('fetch 失败时递增重试并给出重新打开页面的指引', () => {
   assert.match(src, /请重新打开本页，或重启 Magpie 后重试/, '有明确指引');
 });
 
-test('启动器跳转前探测 console 端口可达，避免跳到更新后的死端口', () => {
+test('启动器不用 fetch 探测（sandbox CSP 禁止），改用 ts/beat 新鲜度', () => {
   const src = fs.readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
-  assert.match(src, /fetch\(url\.origin \+ '\/'/, '探测 console 可达');
-  assert.match(src, /if \(alive\)[\s\S]{0,220}location\.replace/, '可达才跳转');
+  assert.doesNotMatch(src, /fetch\(url\.origin/, '不再 fetch 探测端口');
+  assert.match(src, /connect-src 'none'/, '说明 sandbox 限制');
+  assert.match(src, /location\.replace\(url\.href\)/, '直接跳转活跃 session');
 });
 
 test('启动器连不上时自动重载自愈，最多 3 次', () => {
