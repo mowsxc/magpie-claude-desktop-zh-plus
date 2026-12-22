@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, patchExeHash, exeHash, status, patchedApp } from '../lib/copy/zh.js';
+import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, patchExeHash, exeHash, status, patchedApp, setDefaultLocale } from '../lib/copy/zh.js';
 import { readAsarFile } from '../lib/asar.mjs';
 
 const NEEDLE = '"pt-BR","id-ID"]';
@@ -181,4 +181,19 @@ test('deprecation 报告正文硬编码字段有中文替换表', () => {
     assert.ok(t.includes('仅使用原始 Diffie-Hellman'));
     assert.ok(t.includes('聊天和任务中的命令将无法连接到它'));
   }
+});
+
+test('setDefaultLocale 把 config.json 的 locale 设为目标语言并保留其它字段', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-locale-'));
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(file, JSON.stringify({ locale: 'en-US', updaterLastSeenVersion: '19.1', windowSize: 42 }));
+  assert.equal(setDefaultLocale('zh-Hans', file), true);
+  const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(cfg.locale, 'zh-Hans');
+  assert.equal(cfg.updaterLastSeenVersion, '19.1');
+  assert.equal(cfg.windowSize, 42);
+  // 已是目标语言则不重写
+  assert.equal(setDefaultLocale('zh-Hans', file), false);
+  // 文件不存在不报错
+  assert.equal(setDefaultLocale('zh-Hans', path.join(dir, 'none.json')), false);
 });

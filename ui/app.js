@@ -290,7 +290,7 @@
     if (needConfirm($('copy-build'), '复制约 800 MB 并重建，期间会关闭 Claude。再点一次开始。')) return;
     await busy($('copy-build'), '构建中…', async () => {
       const result = await callJson('claude_zh_plus_copy', { action: 'build', confirm: 'build' });
-      say(`副本已构建：${result.targets ?? 0} 个 bundle，${result.catalogs?.keys ?? result.info?.baseKeys ?? ''} 条译文`);
+      say(`副本已构建：${result.targets ?? 0} 个 bundle，${result.catalogs?.keys ?? result.info?.baseKeys ?? ''} 条译文。点「启动副本」后生效（默认中文）`);
       await refreshStatus();
     })();
   }));

@@ -251,6 +251,28 @@
 - Setup = 配置（Claude Desktop 账户菜单里的第三方推理配置入口，Configure Third-Party Inference），
   不译"设置"以免误导。此约定已由官方文档确认。
 
+## 2026-12-22 副本启动默认中文 + 更新生效说明
+
+### 现象
+- 用户：副本模式打开后不是默认中文，要手动点头像→语言→中文。且插件更新后必须重启 Claude 才生效。
+
+### 根因
+- 应用 locale 由 `userData/config.json` 的 `locale` 决定（主进程 XHe() 读 Qs.get('locale')）。
+  副本 launch 原来只传 `--claude-web-locale=zh-Hans`，但实测该参数只作用于 webView（hPl 传给附加 webContents），
+  不改 config.json。而当前 `Claude-3p/config.json` 的 locale 是 en-US → 打开是英文。
+- 之前"弄好了"是用户手动切过中文写了 config/spa:locale；更新/重置后又变回 en-US。
+
+### 修复（0.5.14）
+- `setDefaultLocale(locale, file)`：launch 前把 config.json 的 locale 写成目标语言（保留其它字段，已是目标则不写）。
+- launch 调用它，副本启动即默认中文，无需手动切。
+- copy build 提示改为"点启动副本后生效（默认中文）"，让"需重启"行为明确。
+- 测试：setDefaultLocale 保留字段/幂等/文件不存在。全量 67/67 通过。
+
+### "更新后必须重启 Claude"说明
+- Electron 固有行为：注入译文在页面加载时一次性应用（setLocaleOverride），副本 asar 补丁在构建时写磁盘；
+  运行中的渲染进程不会热重载。插件更新改的是磁盘/宿主，必须重启 Claude 才读到新内容——插件层无法消除。
+- 副本 build 本身会 stopApp 关闭 Claude，之后点"启动副本"即全新加载，补丁生效。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
