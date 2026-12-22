@@ -34,9 +34,18 @@
           !url.username && !url.password && !url.search) {
         const token = new URLSearchParams(url.hash.slice(1)).get('token');
         if (validToken(token)) {
-          url.hash = new URLSearchParams({ token, frame: '1' });
-          location.replace(url.href);
-          return;
+          // 插件更新后 session 里可能还是旧实例的 URL（端口已失效），先探测可达性；
+          // 不可达就继续轮询，等新实例写入新 URL，避免跳到死端口导致 Failed to fetch。
+          let alive = false;
+          try {
+            const res = await fetch(url.origin + '/', { cache: 'no-store', signal: AbortSignal.timeout(1500) });
+            alive = res.ok;
+          } catch { /* 旧端口不可达 */ }
+          if (alive) {
+            url.hash = new URLSearchParams({ token, frame: '1' });
+            location.replace(url.href);
+            return;
+          }
         }
       }
       if (attempt < 11) await new Promise(resolve => setTimeout(resolve, 1000));

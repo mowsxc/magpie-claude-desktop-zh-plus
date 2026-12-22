@@ -4,3 +4,6 @@ node_modules/
 *.log
 *.tmp
 .DS_Store
+
+# 本地开发记录，非插件文件，不上传
+docs/NOTEBOOK.md

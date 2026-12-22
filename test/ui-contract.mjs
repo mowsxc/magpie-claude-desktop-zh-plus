@@ -51,9 +51,15 @@ test('诊断页超过 30 秒自动刷新', () => {
   assert.match(js, /Date\.now\(\) - lastDiagAt > 30000/, '诊断页带 staleness 刷新');
 });
 
-test('fetch 失败时重试一次并给出更新后重新打开页面的指引', () => {
+test('fetch 失败时递增重试并给出重新打开页面的指引', () => {
   const src = fs.readFileSync(new URL('../ui/app.js', import.meta.url), 'utf8');
-  assert.match(src, /async function call\(name, args = \{\}, retry = true\)/, 'call 带重试参数');
-  assert.match(src, /if \(retry\) \{ await new Promise\(r => setTimeout\(r, 600\)\); return call\(name, args, false\)/, '失败重试一次');
-  assert.match(src, /插件刚更新时请重新打开本页，或重启 Magpie/, '有明确指引');
+  assert.match(src, /async function call\(name, args = \{\}, retry = 2\)/, 'call 带计数重试参数');
+  assert.match(src, /if \(retry > 0\)[\s\S]{0,120}return call\(name, args, retry - 1\)/, '递减重试');
+  assert.match(src, /请重新打开本页，或重启 Magpie 后重试/, '有明确指引');
+});
+
+test('启动器跳转前探测 console 端口可达，避免跳到更新后的死端口', () => {
+  const src = fs.readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  assert.match(src, /fetch\(url\.origin \+ '\/'/, '探测 console 可达');
+  assert.match(src, /if \(alive\)[\s\S]{0,100}location\.replace/, '可达才跳转');
 });
