@@ -37,3 +37,13 @@ test('启动看守参数仅传 HostProcessId，回归锁修复的触发条件', 
   const { startWatcher } = await import('../lib/automation.mjs');
   assert.match(startWatcher.toString(), /'-HostProcessId'/, '看守以 host 身份绑定');
 });
+
+test('父绑定可选路径在 LiteralPath 前有真值守卫，避免空值绑定错误', () => {
+  assert.match(script, /if \(\$RegistryFile -and \(Get-Item -LiteralPath \$RegistryFile\)/, '第47行守卫');
+  assert.match(script, /if \(\$RegistryFile\) \{ \$before=\(Get-Item -LiteralPath \$RegistryFile\)/, '第255行守卫');
+});
+
+test('runInjection 父绑定四元组齐全才传，避免注册表参数缺失', () => {
+  const auto = fs.readFileSync(new URL('../lib/automation.mjs', import.meta.url), 'utf8');
+  assert.match(auto, /parentProcessId && parentExecutable && parentStartedBefore && registryFile && registrySha256/, '五元组齐全才传父绑定');
+});

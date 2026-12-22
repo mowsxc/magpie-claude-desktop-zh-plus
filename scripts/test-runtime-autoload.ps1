@@ -44,7 +44,7 @@ if ($ParentProcessId) {
   $parent=Get-Process -Id $ParentProcessId -ErrorAction Stop
   if (![string]::Equals([IO.Path]::GetFullPath($parent.Path),[IO.Path]::GetFullPath($ParentExecutable),[StringComparison]::OrdinalIgnoreCase) -or $parent.StartTime.ToUniversalTime() -gt $ParentStartedBefore.ToUniversalTime()) { throw 'Plugin host identity changed before watcher startup.' }
   $parentStartedTicks=$parent.StartTime.ToUniversalTime().Ticks
-  if ((Get-Item -LiteralPath $RegistryFile).LastWriteTimeUtc -gt $parent.StartTime.ToUniversalTime()) { throw 'A retired plugin host cannot start a watcher for newer options.' }
+  if ($RegistryFile -and (Get-Item -LiteralPath $RegistryFile).LastWriteTimeUtc -gt $parent.StartTime.ToUniversalTime()) { throw 'A retired plugin host cannot start a watcher for newer options.' }
 }
 $hostStartTicks=0
 if ($HostProcessId) { $hostStartTicks=(Get-Process -Id $HostProcessId -ErrorAction Stop).StartTime.ToUniversalTime().Ticks }
@@ -252,7 +252,7 @@ try {
     [void][Reflection.Assembly]::LoadFrom($native)
     $before=0
     if ($ParentProcessId) {
-      $before=(Get-Item -LiteralPath $RegistryFile).LastWriteTimeUtc.Ticks
+      if ($RegistryFile) { $before=(Get-Item -LiteralPath $RegistryFile).LastWriteTimeUtc.Ticks }
     }
     if ($SkipClaudeStartedThrough -gt 0) { $report.skipClaudeStartedThrough=$SkipClaudeStartedThrough.ToString() }
     $deadline=if ($ParentProcessId -or $HostProcessId) {[datetime]::MaxValue} else {(Get-Date).AddSeconds($WatchSeconds)}

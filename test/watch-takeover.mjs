@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { readAsarFile } from '../lib/asar.mjs';
+
+const automation = fs.readFileSync(new URL('../lib/automation.mjs', import.meta.url), 'utf8');
+
+test('新看守启动前通知其它 runDir 的旧看守退出', () => {
+  assert.match(automation, /stopStaleWatchers/, '存在清理旧看守的函数');
+  assert.match(automation, /stopStaleWatchers\(runDir, log\)/, 'startWatcher 调用清理');
+  assert.match(automation, /watch\.stop/, '通过 stop 文件通知');
+  assert.match(automation, /readdirSync\(root, \{ withFileTypes: true \}\)/, '枚举 runtime 子目录');
+});

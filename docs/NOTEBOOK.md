@@ -323,6 +323,32 @@
 - 插件无法强制 Magpie 侧栏页面热重载工具路由；能做的是失败重试 + 明确指引。
 - 用户侧最短路径：更新后重新打开插件页（不必重启整个 Magpie/Claude）；若仍失败再重启 Magpie。
 
+## 2026-12-22 全量生命周期/并发评估（一次系统性修复）
+
+用户质疑：更新后先关旧的吗？是否屎山？要求全量校验。两个审查代理 + 日志实证结论：
+- 日志实证：14 次 autoapply-start，仅 3 次 stop；Magpie 更新插件时宿主**只 start 新实例、不 stop 旧实例**。
+- 这不是"代码重复打架"的屎山，而是**生命周期缺 dispose 钩子**：插件工厂无 stop/dispose，宿主不调用清理。
+
+### P0 修复（一次性）
+1. index.mjs 无 dispose 钩子，无法改宿主行为 → 改为"新实例主动接管旧实例"：
+   - automation.mjs: startWatcher 前 stopStaleWatchers(runDir) 枚举 runtime/*/watch.stop，写停止信号让旧看守释放 mutex。
+2. autoapply.mjs: later() 加 clearTimeout（避免多个 boot 排队）；boot() 加 booting 重入守卫 + finally 重置。
+3. mutex 等待条件已是 ($ParentProcessId -or $HostProcessId)（0.5.6 修），但旧看守永退出才是根因 → 由 #1 解决。
+
+### LiteralPath 错误（持续 10 分钟的 watch-exit code=1）确证
+- 触发：脚本第47/255行 `Get-Item -LiteralPath $RegistryFile`，当 $ParentProcessId 非零且 $RegistryFile 为真 $null 时崩。
+- 根因入口：automation.mjs runInjection 传 Parent 三元组但不传 Registry → 脚本第30行契约不全。
+- 修复：第47/255行加 `$RegistryFile` 真值守卫；runInjection 补齐 registryFile/registrySha256 参数，五元组齐全才传父绑定。
+- 为何手动复现不出：当前仓库代码构造不出该组合，来自已安装旧版本的参数契约差异。
+
+### 测试
+- watch-takeover.mjs（看守接管）、watchdog.mjs 增 LiteralPath 守卫 + 参数契约断言。
+- 全量 76/76 通过，ps1 语法 OK。
+
+### 已知无法消除
+- Magpie 宿主不提供插件 dispose 钩子；同进程重载时旧 dashboard/定时器随宿主存活。
+  UI 已加重试+指引（重新打开插件页）。真正热重载由宿主控制。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
