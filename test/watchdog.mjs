@@ -7,6 +7,11 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const script = fs.readFileSync(path.join(ROOT, 'scripts', 'test-runtime-autoload.ps1'), 'utf8');
 
+// 说明：test-runtime-autoload.ps1 是 Windows PowerShell 脚本，只有在真实 Claude
+// 窗口与 DevTools 环境下才能行为测试。以下正则断言锁定的是"脚本配置约束"
+// （阈值、状态名、守卫、BOM 等），改动脚本时必须同步 review；它们不伪装成行为测试。
+// 真正的行为测试在 autoapply.mjs / persist-state.mjs / watch-takeover.mjs 中。
+
 test('host-bound 看守抢锁会等待并校验 owner，而不是依赖 ParentProcessId', () => {
   const loop = script.match(/\$lockDeadline=[\s\S]*?if \(!\$owned\)/);
   assert.ok(loop, '存在抢锁循环');

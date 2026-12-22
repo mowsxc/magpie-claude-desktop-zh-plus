@@ -142,7 +142,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const copyState = copyZh.status();
     const autoState = autoApply.status();
     return {
-      version: '0.5.32',
+      version: '0.5.33',
       hosted,
       stateDirectory: directory,
       activeMode,

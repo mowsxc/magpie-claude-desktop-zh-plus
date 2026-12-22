@@ -176,3 +176,30 @@ test('boot 中途 stop 后不启动孤儿 watcher（generation 作废）', async
   await wait(500);
   assert.equal(watches.length, 0, 'stop 后不再启动 watcher');
 });
+
+test('看守报告 InjectionSuspended 后宿主状态显示为暂停而非失败', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhsusp-'));
+  let watcherOpts;
+  const auto = createAutoApply({
+    directory: dir,
+    getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
+    log: () => {},
+    findPackage: () => 'pkg',
+    prepare: () => ({ manifestFile: 'm.json', runDir: path.join(dir, 'run'), manifest: { sourceExecutable: 'C:\\Claude.exe' } }),
+    inject: async () => ({ ok: true, result: {} }),
+    listMains: async () => [],
+    watch: (opts) => {
+      watcherOpts = opts;
+      let resolve;
+      const exited = new Promise(r => { resolve = r; });
+      setTimeout(() => opts.onState?.({ state: 'InjectionSuspended', applicationPid: 1 }), 50);
+      return { pid: 1, exited, stop: () => resolve({ code: 0, stderr: '' }) };
+    }
+  });
+  auto.start();
+  await until(() => watcherOpts && auto.status().last?.state === 'InjectionSuspended');
+  const st = auto.status();
+  assert.equal(st.level, 'warn');
+  assert.equal(st.label, '已暂停，等待下次窗口');
+  auto.stop();
+});
