@@ -33,6 +33,9 @@ $manifestPath=(Resolve-Path -LiteralPath $Manifest).Path
 $bundle=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 if ($bundle.version -notin @(1,2) -or $bundle.locale -notin @('zh-Hans','zh-Hant') -or $bundle.payloadSha256 -notmatch '^[a-f0-9]{64}$' -or $bundle.successMarker -notmatch '^CLAUDE_ZH_APPLIED_[a-f0-9]{32}$') { throw 'Unsupported runtime bundle.' }
 function Get-RuntimeHash([string]$File) {
+  # 参数绑定阶段对 $null 会抛 ParameterBindingValidationException；显式归一化。
+  $File=[string]$File
+  if ([string]::IsNullOrEmpty($File)) { throw 'Get-RuntimeHash: empty file path.' }
   $stream=[IO.File]::OpenRead($File); $hasher=[Security.Cryptography.SHA256]::Create()
   try { return [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
   finally { $stream.Dispose(); $hasher.Dispose() }

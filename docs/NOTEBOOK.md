@@ -365,6 +365,26 @@
 - boot 里：persisted 状态但 !sameSessionApplied 时清空 last + 记 persisted-stale 日志，触发重新注入。
 - 测试：换会话后清除状态。全量 77/77 通过。
 
+## 2026-12-22 LiteralPath 崩溃真正根因（终于定位）
+
+### 现象
+- 持续十几个版本的 watch-exit code=1 "无法绑定参数 LiteralPath，因为该参数是空值"，
+  修了第47/255行 RegistryFile 守卫后仍在。
+
+### 真正根因（实证）
+- 并排对比：installed 脚本（无修复）EXIT 1 报 LiteralPath 错；source 脚本（加了 Get-RuntimeHash 空值防护）EXIT 0 成功。
+- 根因是 `function Get-RuntimeHash([string]$File)`：当调用处传入 $null（如 manifest 某字段缺失），
+  PowerShell 5.1 在**参数绑定阶段**抛 ParameterBindingValidationException。
+  错误消息显示的 "LiteralPath" 是误导性的（实际是 File 参数），所以之前一直修错地方（第47/255行）。
+- 修复（0.5.19）：Get-RuntimeHash 里 `$File=[string]$File` 归一化 + IsNullOrEmpty 显式抛清晰错误。
+
+### 附带发现
+- 另一个 "already owns" 是我自己调试时启动的 zhdbg.ps1 看守进程（PID 10088）持锁不放，已 kill 并清理。
+  提醒：调试用的看守脚本必须显式停止，否则会污染 mutex 状态。
+
+### 测试
+- watchdog.mjs 加 Get-RuntimeHash 空路径断言；全量 77/77 通过；并排实测 installed 崩/source 成功。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

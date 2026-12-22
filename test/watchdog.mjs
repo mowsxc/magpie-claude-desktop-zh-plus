@@ -47,3 +47,8 @@ test('runInjection 父绑定四元组齐全才传，避免注册表参数缺失'
   const auto = fs.readFileSync(new URL('../lib/automation.mjs', import.meta.url), 'utf8');
   assert.match(auto, /parentProcessId && parentExecutable && parentStartedBefore && registryFile && registrySha256/, '五元组齐全才传父绑定');
 });
+
+test('Get-RuntimeHash 对空路径显式报错，避免 $null 触发参数绑定异常', () => {
+  assert.match(script, /function Get-RuntimeHash\(\[string\]\$File\)[\s\S]{0,200}\$File=\[string\]\$File/, '参数归一化');
+  assert.match(script, /IsNullOrEmpty\(\$File\)\)\s*\{\s*throw 'Get-RuntimeHash: empty file path/, '空路径显式抛错');
+});
