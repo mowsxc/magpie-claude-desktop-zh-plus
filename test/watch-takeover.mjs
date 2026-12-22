@@ -27,3 +27,10 @@ test('看守 pid 记录并用于清理旧看守', () => {
   assert.match(auto, /process\.kill\(oldPid, 0\)/, '检查旧 pid 存活');
   assert.match(auto, /process\.kill\(oldPid, 'SIGTERM'\)|process\.kill\(oldPid\)/, 'kill 旧看守');
 });
+
+test('manifest 写入绝对路径，spawn 显式 cwd，避免 System32 误解析', () => {
+  const auto = fs.readFileSync(new URL('../lib/automation.mjs', import.meta.url), 'utf8');
+  assert.match(auto, /path\.resolve\(directory, 'runtime'/, 'runDir 用绝对路径');
+  assert.match(auto, /sourceExecutable: path\.resolve\(/, 'exe 用绝对路径');
+  assert.equal((auto.match(/cwd: ROOT/g) || []).length, 2, '两处 spawn 都带 cwd');
+});
