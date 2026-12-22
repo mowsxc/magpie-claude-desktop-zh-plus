@@ -132,3 +132,30 @@ test('onState Applied 用回执的 applicationStartTicks 写会话，不依赖 b
   const src = fs.readFileSync(new URL('../lib/autoapply.mjs', import.meta.url), 'utf8');
   assert.match(src, /ticksToIso\(result\.applicationStartTicks\)/, '用回执 ticks 作权威会话');
 });
+
+test('apply-state 会话字段为旧值但 at 匹配当前会话时自愈', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhheal-'));
+  const session = '2026-12-22T06:25:16.7767420Z';
+  const sessionMs = Date.parse(session);
+  fs.writeFileSync(path.join(dir, 'apply-state.json'), JSON.stringify({
+    state: 'Applied', locale: 'zh-Hans', sessions: ['2026-12-21T04:41:44.5468130Z'], at: sessionMs + 10000
+  }));
+  const logs = [];
+  let calls = 0;
+  const auto = createAutoApply({
+    directory: dir,
+    getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
+    log: (...a) => logs.push(a.join(' ')),
+    findPackage: () => 'pkg',
+    prepare: () => ({ manifestFile: 'm.json', runDir: path.join(dir, 'run'), manifest: { sourceExecutable: 'C:\\Claude.exe' } }),
+    inject: async () => ({ ok: true, result: { state: 'Applied' } }),
+    listMains: async () => [{ pid: 1, started: session }],
+    watch: () => { calls += 1; return { pid: 1, exited: new Promise(() => {}), stop() {} }; }
+  });
+  const h = { auto, calls: () => calls };
+  auto.start();
+  await until(() => logs.some(l => l.includes('apply-state-healed')));
+  const fixed = JSON.parse(fs.readFileSync(path.join(dir, 'apply-state.json'), 'utf8'));
+  assert.deepEqual(fixed.sessions, [session], '会话字段被修正为当前会话');
+  h.auto.stop();
+});
