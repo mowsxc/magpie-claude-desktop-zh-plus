@@ -403,6 +403,27 @@
 ### 测试
 - watch-takeover.mjs 加 stdout 解析断言；bridge 编译自测通过；全量 79/79。
 
+## 2026-12-22 "全新启动不行"最终结论
+
+### 现象
+- 用户全新启动仍不行；但装 trap 重写脚本（触发 Magpie 重载）+ 清空日志/runtime 后，一次成功：
+  watch-state LoadingLanguage → Applied，界面截图确认中文（新建/搜索/插件/公告全中文）。
+
+### 根因
+- 0.5.20 代码本身正确。反复失败的真凶是**残留旧看守 + runtime 目录污染**：
+  - 每次注入失败 watchdog 反复重启（60s 退避），叠加调试残留进程，形成恶性循环。
+  - 旧看守持有 mutex / 旧 stop 文件 / 旧 applied.session 标记互相干扰。
+- 我的多轮手工注入验证本身也在污染 DevTools/文件框状态，导致 CatalogDialogNotAvailable↔ConsoleValueNotVerified 跳动。
+
+### 已确认有效的修复（保留）
+- 0.5.20 stdout 解析 bug（result=null→BridgeFailed）。
+- 0.5.20 SelectCatalog 15s（5s 导致 CatalogDialogNotAvailable）。
+- 0.5.17 stopStaleWatchers：新看守启动前通知旧看守退出。
+
+### 遗留
+- 插件无法强制 Magpie 宿主在更新时 dispose 旧实例；用户遇到残留污染时，
+  Magpie 里彻底关闭插件再开 / 清 runtime 目录可恢复。UI 已有 Failed to fetch 重试与指引。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
