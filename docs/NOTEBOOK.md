@@ -179,6 +179,29 @@
   suggestionFor 在 activeMode==='copy' 时不报注入失败/守护异常。
 - 测试：normalizeVersion 等价性。全量 63/63 通过。
 
+## 2026-12-21 frame 层公告中文化（副本模式）
+
+### 现象
+- 用户截图 Claude 顶部黄色公告英文："Claude may stop connecting to some older servers as early as January 5, 2027..."
+
+### 根因
+- 公告 key `leowGJI2n/` 在我们中文包里已有译文，但公告属于 **frame 层**（独立 WebView/iframe），
+  主页面注入（meta i18n-catalogs + 拦 /i18n/ 请求）够不到。
+- frame 有独立机制：`i18n/frame-shell/<locale>.json` 目录 + `frame-shell.html` 的
+  `data-shipped`/`data-catalogs`（哈希=文件 SHA256 前 8 位）。data-shipped 无 zh-Hans，所以 frame 回退英文。
+
+### 实现（0.5.11，副本模式）
+- repackAndSeal 时：把主中文包写进 `i18n/frame-shell/zh-Hans.json`，
+  给 frame-shell.html 的 data-shipped 加 zh-Hans、data-catalogs 加 `zh-Hans:<sha8>`。
+- packAsar 的 patches 支持同一文件多处替换。
+- 实测：对现有副本就地 patch，frame 目录/meta/公告译文全部正确，exe 哈希同步，隔离 userData 启动无 FATAL。
+- 测试：frame 目录/meta/哈希算法断言。全量 64 项（injector CDP 偶发超时，单跑稳定通过）。
+
+### 未验证
+- frame locale 是否真的等于 zh-Hans（取决于 spa:locale / navigator.languages / artifactPane.locale）。
+  官方与副本单实例互斥，无法在开官方时截副本窗口；该项留待副本窗口实测。
+- 若 frame locale 非 zh-Hans，公告仍英文——需要进一步强制 frame locale。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

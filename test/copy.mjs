@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, patchExeHash, exeHash, status } from '../lib/copy/zh.js';
+import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, patchExeHash, exeHash, status, patchedApp } from '../lib/copy/zh.js';
+import { readAsarFile } from '../lib/asar.mjs';
 
 const NEEDLE = '"pt-BR","id-ID"]';
 const REPLACE = '"pt-BR","id-ID","zh-Hans"]';
@@ -146,4 +147,21 @@ test('patchExeHash 支持 app.asar 条目，独立于 ion-dist', () => {
   const text = fs.readFileSync(exe, 'latin1');
   assert.ok(text.includes(appAnchor + newApp));
   assert.ok(text.includes(ionAnchor + oldIon), 'ion-dist 条目不受影响');
+});
+
+test('frame 公告中文：目录、meta 声明与哈希算法', () => {
+  const src = fs.readFileSync(new URL('../lib/copy/zh.js', import.meta.url), 'utf8');
+  assert.match(src, /i18n\/frame-shell\/zh-Hans\.json/, 'frame 中文 catalog 路径');
+  assert.match(src, /data-shipped/, 'frame data-shipped 声明');
+  assert.match(src, /data-catalogs/, 'frame data-catalogs 声明');
+  assert.match(src, /sha256\(frameCatalog\)\.slice\(0, 8\)/, '哈希取前 8 位');
+  // 真实副本（若已构建）：frame 目录含 zh-Hans 且公告 key 有中文
+  const base = path.join(patchedApp(), 'resources', 'ion-dist.asar');
+  if (fs.existsSync(base)) {
+    const z = JSON.parse(readAsarFile(base, 'i18n/frame-shell/zh-Hans.json').toString('utf8'));
+    assert.ok(String(z['leowGJI2n/']).includes('停止连接到某些较旧的服务器'));
+    const html = readAsarFile(base, 'frame-shell.html').toString('utf8');
+    assert.match(html, /data-shipped="[^"]*zh-Hans"/);
+    assert.match(html, /data-catalogs="[^"]*,zh-Hans:[a-f0-9]{8}"/);
+  }
 });
