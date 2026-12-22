@@ -121,3 +121,14 @@ test('persisted 已汉化但 Claude 换了会话时清除状态，避免误报',
   assert.ok(logs.some(l => l.includes('persisted-stale')), '记录了清除原因');
   auto.stop();
 });
+
+test('ticksToIso 与 isoToTicks 互逆（7 位小数口径）', async () => {
+  const { ticksToIso } = await import('../lib/autoapply.mjs');
+  const iso = '2026-12-22T06:25:16.7767420Z';
+  assert.equal(ticksToIso(isoToTicks(iso)), iso);
+});
+
+test('onState Applied 用回执的 applicationStartTicks 写会话，不依赖 boot 时的陈旧会话', async () => {
+  const src = fs.readFileSync(new URL('../lib/autoapply.mjs', import.meta.url), 'utf8');
+  assert.match(src, /ticksToIso\(result\.applicationStartTicks\)/, '用回执 ticks 作权威会话');
+});
