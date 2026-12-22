@@ -236,9 +236,20 @@
 - 其它 Setup key（5AwWZZz2hn"配置"、QUdznM2EDw"初始设置"、AlyB8yWbqt"开始设置"）本就没撞车，保持。
 - 测试：Settings 仍"设置"、Setup 为"配置"。全量 66/66 通过。
 
+### 官方文档实证（用户给出，纠正助手错误判断）
+- 官方 https://claude.com/docs/third-party/claude-desktop/in-app-configuration 原文：
+  "Account menu: open your account menu at the bottom of the sidebar and click Setup. The menu lists Setup
+   unless a managed profile or a bootstrap server supplies the configuration."
+- 页面配的截图是点 Setup 后的 "Configure third-party inference" 配置窗口，不是头像菜单本身。
+- 定性：Setup = 侧边栏底部账户菜单里的**第三方推理配置专用入口**（前提：开启 Developer Mode；
+  托管配置/bootstrap 下发时不显示）。Settings = 常规应用设置（Ctrl+,）。
+- 助手曾一度误判"两者打开同一窗口、两个译名各有道理"——错。官方明确 Setup 是第三方推理配置入口，
+  必须与 Settings 区分。用户提供的译名方案正确。另见 https://claude.com/docs/third-party/claude-desktop/installation?p=2
+
 ### 译名约定（重要）
 - Settings = 设置（应用偏好设置）
-- Setup = 配置（桌面端开发者模式的第三方推理/网关配置流程），不译"设置"以免误导。
+- Setup = 配置（Claude Desktop 账户菜单里的第三方推理配置入口，Configure Third-Party Inference），
+  不译"设置"以免误导。此约定已由官方文档确认。
 
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
