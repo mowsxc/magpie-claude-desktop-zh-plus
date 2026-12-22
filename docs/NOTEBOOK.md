@@ -202,6 +202,24 @@
   官方与副本单实例互斥，无法在开官方时截副本窗口；该项留待副本窗口实测。
 - 若 frame locale 非 zh-Hans，公告仍英文——需要进一步强制 frame locale。
 
+## 2026-12-22 deprecation 报告正文中文化（副本模式）
+
+### 现象
+- 用户点公告"详情"，弹窗标题"部分服务器可能需要更新"是中文，但正文那一大段
+  "Stops working as early as January 5, 2027: - Server with only..." 是英文。
+
+### 根因
+- 报告标题/按钮是 i18n key（能翻），但正文是**硬编码 JS 字符串**：
+  - `ccee75a7a-CGURHlFG.js`：报告框架串（Stops working as early as / Configuration source / Field names...）。
+  - `c74d0451e-C3CkV0uV.js`：oldServers 配置对象的 path/use/effect 字段。
+  - 不经过 i18n catalog，译文包/注入都覆盖不到。
+
+### 实现（0.5.12，副本模式）
+- zh.js 新增 REPORT_LABELS / DEPRECATION_LABELS 精确替换表；repackAndSeal 时用 packAsar patches 应用（幂等）。
+- 实测：对现有副本就地 patch，7 处替换成功，正文变中文，exe 哈希同步，启动无 FATAL。
+- 注意：只翻了当前公告触发的 oldServers 条目；其它 SSH key exchange 等配置项未翻（未触发）。
+- 测试：报告补丁表断言 + 真实副本正文中文。全量 65/65 通过。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

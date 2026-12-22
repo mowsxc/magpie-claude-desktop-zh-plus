@@ -165,3 +165,20 @@ test('frame 公告中文：目录、meta 声明与哈希算法', () => {
     assert.match(html, /data-catalogs="[^"]*,zh-Hans:[a-f0-9]{8}"/);
   }
 });
+
+test('deprecation 报告正文硬编码字段有中文替换表', () => {
+  const src = fs.readFileSync(new URL('../lib/copy/zh.js', import.meta.url), 'utf8');
+  assert.match(src, /REPORT_CHUNK/);
+  assert.match(src, /DEPRECATION_CHUNK/);
+  assert.match(src, /Stops working as early as/);
+  assert.match(src, /Server with only the original Diffie-Hellman/);
+  assert.match(src, /commands in chats and tasks will not connect/);
+  assert.match(src, /reportPatches/, 'repack 时应用报告补丁');
+  // 真实副本（若已构建）：报告正文已是中文
+  const base = path.join(patchedApp(), 'resources', 'ion-dist.asar');
+  if (fs.existsSync(base)) {
+    const t = readAsarFile(base, 'assets/v1/c74d0451e-C3CkV0uV.js').toString('utf8');
+    assert.ok(t.includes('仅使用原始 Diffie-Hellman'));
+    assert.ok(t.includes('聊天和任务中的命令将无法连接到它'));
+  }
+});
