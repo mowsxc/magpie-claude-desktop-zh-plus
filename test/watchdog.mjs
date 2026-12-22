@@ -52,3 +52,8 @@ test('Get-RuntimeHash 对空路径显式报错，避免 $null 触发参数绑定
   assert.match(script, /function Get-RuntimeHash\(\[string\]\$File\)[\s\S]{0,200}\$File=\[string\]\$File/, '参数归一化');
   assert.match(script, /IsNullOrEmpty\(\$File\)\)\s*\{\s*throw 'Get-RuntimeHash: empty file path/, '空路径显式抛错');
 });
+
+test('ps1 脚本必须带 UTF-8 BOM（Windows PowerShell 5.1 中文解析需要）', () => {
+  const buf = fs.readFileSync(new URL('../scripts/test-runtime-autoload.ps1', import.meta.url));
+  assert.deepEqual([...buf.subarray(0, 3)], [0xEF, 0xBB, 0xBF], '脚本需要 UTF-8 BOM');
+});

@@ -437,4 +437,24 @@
 
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
-- 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
+- `scripts/test-runtime-autoload.ps1` 必须带 UTF-8 BOM（PowerShell 5.1 中文解析需要），由 .gitattributes 保护。
+- 任何复制/重写该脚本的操作都必须保留 BOM，否则注入看守会因解析乱码崩溃。
+
+## 2026-12-22 注入失败最终真因：ps1 丢失 UTF-8 BOM
+
+### 现象
+- 反复出现 watch-exit code=1 "无法绑定参数 LiteralPath..."（日志中文乱码），
+  但同一份脚本只要重写一次（更新 mtime）下一次就成功，之后又崩。
+
+### 真正根因（实证）
+- 崩溃版脚本第一行 `param(` **无 BOM**；成功版第一行 `﻿param(` **有 BOM**。
+- PowerShell 5.1 读取无 BOM 的 UTF-8 文件时按系统 ANSI(GBK) 解码，
+  中文注释/字符串字节被误解 → 解析错乱 → 参数绑定异常（错误消息乱码）。
+- 我用 cp 从 git bash 复制脚本时丢了 BOM，导致"装 trap 重写→成功、恢复→崩"的怪象。
+
+### 修复（0.5.22）
+- 源码脚本加 UTF-8 BOM；新增 .gitattributes 声明 scripts/*.ps1 binary 保留字节。
+- watchdog.mjs 加 BOM 断言。全量测试通过。
+
+### 关键教训
+- 复制/重写 .ps1 必须保留 BOM，否则 Windows PowerShell 5.1 中文解析全乱。

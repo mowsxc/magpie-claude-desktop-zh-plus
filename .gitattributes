@@ -1,0 +1,4 @@
+# PowerShell 5.1 依赖 UTF-8 BOM 正确解析中文，必须保留原始字节。
+scripts/*.ps1 binary
+integrations/windows-runtime/*.cs text eol=crlf
+windows-runtime/*.cs text eol=crlf
