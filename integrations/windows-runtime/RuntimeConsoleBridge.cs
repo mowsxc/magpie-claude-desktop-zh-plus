@@ -232,7 +232,7 @@ public static class RuntimeConsoleBridge {
         return standard && browserOwner && sameExe && sameGeneration && rootOrDirectChild;
     }
     const int DialogIdentityWithoutVisibility=126;
-    const int DialogVisibilityWaitMs=1000;
+    const int DialogVisibilityWaitMs=3000;
     public static bool MayWaitForDialogVisibility(int bits,bool sameForeground,bool alreadyOpen,long elapsed) {
         return bits==DialogIdentityWithoutVisibility && sameForeground && !alreadyOpen && elapsed<DialogVisibilityWaitMs;
     }
@@ -324,7 +324,7 @@ public static class RuntimeConsoleBridge {
     static string SelectCatalog(Process process,string exe,long started,string catalog,HashSet<DialogKey> prior) {
         catalogDialogState="Waiting";
         var clock=Stopwatch.StartNew();
-        while(clock.ElapsedMilliseconds<5000) {
+        while(clock.ElapsedMilliseconds<15000) {
             if(!Identity(process,exe,started))return "ApplicationExited";
             IntPtr foreground=GetForegroundWindow();
             pickerForegroundPid=(int)Pid(foreground); pickerOwnerPid=(int)Pid(GetWindow(foreground,4));
@@ -344,11 +344,11 @@ public static class RuntimeConsoleBridge {
                 catalogDialogState="WaitingForVisibility";
                 var visibilityClock=Stopwatch.StartNew();
                 while(MayWaitForDialogVisibility(observedBits,GetForegroundWindow()==foreground,false,visibilityClock.ElapsedMilliseconds)
-                      && clock.ElapsedMilliseconds<5000) {
+                      && clock.ElapsedMilliseconds<15000) {
                     pickerVisibilityWaits++;
                     Thread.Sleep(100);
                     if(GetForegroundWindow()!=foreground)return "FocusChanged";
-                    if(visibilityClock.ElapsedMilliseconds>=DialogVisibilityWaitMs || clock.ElapsedMilliseconds>=5000)
+                    if(visibilityClock.ElapsedMilliseconds>=DialogVisibilityWaitMs || clock.ElapsedMilliseconds>=15000)
                         return "CatalogDialogNotVisible";
                     long sampledStart;
                     if(DialogIdentity(foreground,process,exe,started,out observedBits,out sampledStart,pickerForegroundPid,observedStart)) {
@@ -954,8 +954,8 @@ public static class RuntimeConsoleBridge {
         Require(!MayUseDialog(true,true,false,true,true));
         Require(!MayUseDialog(true,true,true,false,true));
         Require(!MayUseDialog(true,true,true,true,false));
-        Require(MayWaitForDialogVisibility(126,true,false,999));
-        Require(!MayWaitForDialogVisibility(126,true,false,1000));
+        Require(MayWaitForDialogVisibility(126,true,false,2999));
+        Require(!MayWaitForDialogVisibility(126,true,false,3000));
         Require(!MayWaitForDialogVisibility(126,true,false,5000));
         Require(!MayWaitForDialogVisibility(126,false,false,0));
         Require(!MayWaitForDialogVisibility(126,true,true,0));

@@ -385,6 +385,24 @@
 ### 测试
 - watchdog.mjs 加 Get-RuntimeHash 空路径断言；全量 77/77 通过；并排实测 installed 崩/source 成功。
 
+## 2026-12-22 注入失败真因链（干净环境终于定位）
+
+### 两个确凿 bug
+1. **runInjection stdout 解析 bug**（automation.mjs）：流处理时把完整行从 stdout 消费删除，
+   finish() 再从剩余 stdout 取 JSON → 永远 null → autoapply 误判 BridgeFailed，掩盖真实状态。
+   修复：单独保存 jsonLines 数组，finish 从保存行取最后一条。并排实测 result 从 null 变成真实 state。
+2. **SelectCatalog 等待过短**（0.5.15 把 15s 改成 5s）：冷启动文件框 5s 内打不开 → CatalogDialogNotAvailable。
+   修复：SelectCatalog 主循环恢复 15000（327/347/351），DialogVisibilityWaitMs 1000→3000，
+   SelfTest 断言同步。修复后该错误消失。
+
+### 验证状态
+- 干净环境下 LiteralPath 错误消失（trap 证实那是调试残留/参数污染，不是插件 bug）。
+- 剩余 ConsoleValueNotVerified 在手工反复注入时状态跳动（CatalogDialogNotAvailable↔ConsoleValueNotVerified），
+  手工验证本身在污染 DevTools/文件框状态，无法可靠复现。需用户干净重启后验证。
+
+### 测试
+- watch-takeover.mjs 加 stdout 解析断言；bridge 编译自测通过；全量 79/79。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

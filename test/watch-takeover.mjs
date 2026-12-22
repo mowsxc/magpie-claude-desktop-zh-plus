@@ -13,3 +13,10 @@ test('新看守启动前通知其它 runDir 的旧看守退出', () => {
   assert.match(automation, /watch\.stop/, '通过 stop 文件通知');
   assert.match(automation, /readdirSync\(root, \{ withFileTypes: true \}\)/, '枚举 runtime 子目录');
 });
+
+test('runInjection 保留已消费的 JSON 行，finish 时能解析到状态', () => {
+  const auto = fs.readFileSync(new URL('../lib/automation.mjs', import.meta.url), 'utf8');
+  assert.match(auto, /const jsonLines = \[\]/, '单独保存 JSON 行');
+  assert.match(auto, /jsonLines\.push\(line\)/, '流处理时保存');
+  assert.match(auto, /\[\.\.\.jsonLines\]\.reverse\(\)/, 'finish 从保存行里取最后一条');
+});
