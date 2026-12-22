@@ -7,3 +7,6 @@ node_modules/
 
 # 本地开发记录，非插件文件，不上传
 docs/NOTEBOOK.md
+
+# 本地沙箱验证目录，不上传
+.sandbox/
