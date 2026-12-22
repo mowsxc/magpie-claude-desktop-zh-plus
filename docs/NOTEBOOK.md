@@ -273,6 +273,17 @@
   运行中的渲染进程不会热重载。插件更新改的是磁盘/宿主，必须重启 Claude 才读到新内容——插件层无法消除。
 - 副本 build 本身会 stopApp 关闭 Claude，之后点"启动副本"即全新加载，补丁生效。
 
+## 2026-12-22 通用性审查：setDefaultLocale 是原生操作
+
+用户强调"机制必须通用、保持原生、不乱改导致冲突"。审查 setDefaultLocale：
+- 主进程 locale 决策：XHe() 读 `Qs.get("locale")`，Qs=YVe()=userData/config.json；
+  用户通过头像→语言切换时走 YHe(e) → `Qs.set("locale",t)`，写的就是 config.json 的 locale 字段。
+- 因此 setDefaultLocale 写 config.json.locale=目标语言，与用户手动切语言**完全等价**，是 Claude 官方原生机制，
+  不是乱改。写入值经 `/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/` 校验，保留其它字段，已是目标则不写。
+- 官方版与副本共用 Claude-3p userData/config.json；官方注入模式用 setLocaleOverride 强制中文，
+  不依赖 config.locale 为 en-US，所以写 zh-Hans 不会与注入冲突。
+- 结论：通用、原生、可复现，保留。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
