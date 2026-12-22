@@ -111,3 +111,30 @@ test('成功注入会持久化会话标识', async () => {
   assert.ok(saved.sessions.includes(started), '记录当前会话 started');
   h.auto.stop();
 });
+
+test('persisted 已汉化但 Claude 换了会话时清除状态，避免误报', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhstale-sess-'));
+  const oldSession = '2026-12-21T20:19:39.4764310Z';
+  const newSession = '2026-12-22T02:47:39.2358300Z';
+  fs.writeFileSync(path.join(dir, 'apply-state.json'), JSON.stringify({
+    state: 'Applied', locale: 'zh-Hans', sessions: [oldSession], at: Date.now()
+  }));
+  const logs = [];
+  const auto = createAutoApply({
+    directory: dir,
+    getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
+    log: (...a) => logs.push(a.join(' ')),
+    findPackage: () => 'pkg',
+    prepare: () => ({ manifestFile: 'm.json', runDir: path.join(dir, 'run'), manifest: { sourceExecutable: 'C:\\Claude.exe' } }),
+    inject: async () => ({ ok: true, result: { state: 'Applied' } }),
+    listMains: async () => [{ pid: 1, started: newSession }],
+    watch: (opts) => { callsWatch.push(opts); let resolve; const exited = new Promise(r => { resolve = r; }); return { pid: 1, exited, stop: () => resolve({ code: 0, stderr: '' }) }; }
+  });
+  const callsWatch = [];
+  auto.start();
+  await until(() => callsWatch.length === 1);
+  const st = auto.status();
+  assert.notEqual(st.last?.state, 'Applied', '换会话后不再显示已汉化');
+  assert.ok(logs.some(l => l.includes('persisted-stale')), '记录了清除原因');
+  auto.stop();
+});

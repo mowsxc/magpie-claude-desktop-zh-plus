@@ -349,6 +349,22 @@
 - Magpie 宿主不提供插件 dispose 钩子；同进程重载时旧 dashboard/定时器随宿主存活。
   UI 已加重试+指引（重新打开插件页）。真正热重载由宿主控制。
 
+## 2026-12-22 注入模式显示已汉化但界面英文
+
+### 现象
+- Magpie/Claude 重启后，状态显示"已注入/已汉化"，实际官方界面英文。
+
+### 根因
+- apply-state 记的是旧 Claude 会话（2026-12-21T20:19:39），当前会话是 2026-12-22T02:47:39，不匹配。
+- autoapply.mjs:90 工厂创建时无条件把 persisted Applied 恢复成 last；:233 只在"无 Claude 运行"时清除。
+- 当前 Claude 在运行（新会话），persisted 的 last=Applied 一直保留 → UI 显示已汉化，但实际从未注入新会话。
+- sameSessionApplied 判断（:243）只决定是否更新 skipTicks，不会清除不匹配的 persisted last。
+- 另外：手工 ApplyOnce 注入成功不会写 apply-state（只有 watcher 的 onState 写），所以 apply-state 停留在旧会话。
+
+### 修复（0.5.18）
+- boot 里：persisted 状态但 !sameSessionApplied 时清空 last + 记 persisted-stale 日志，触发重新注入。
+- 测试：换会话后清除状态。全量 77/77 通过。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
