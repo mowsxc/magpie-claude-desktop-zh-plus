@@ -58,31 +58,32 @@ test('工具表与界面配置', async () => {
   }
 });
 
+const COPY_ROOT = path.join('TEST_ROOT', 'AppData', 'Local', 'Claude-3p', 'zh-plus', 'copy', 'app');
+const OFFICIAL_EXE = path.join('TEST_ROOT', 'Program Files', 'WindowsApps', 'Claude_19_x64__x', 'app', 'Claude.exe')
+
 test('运行副本时不启动注入守护', async () => {
   const { shouldAutoApply } = await import('../index.mjs');
-  const copy = 'C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app\\claude.exe';
-  const official = 'C:\\Program Files\\WindowsApps\\Claude_19_x64__x\\app\\Claude.exe';
-  assert.equal(shouldAutoApply([copy], 'C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app'), false);
-  assert.equal(shouldAutoApply([official], 'C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app'), true);
-  assert.equal(shouldAutoApply([copy, official], 'C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app'), true);
-  assert.equal(shouldAutoApply([], 'C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app'), true);
+  const copy = path.join(COPY_ROOT, 'claude.exe');
+  assert.equal(shouldAutoApply([copy], COPY_ROOT), false);
+  assert.equal(shouldAutoApply([OFFICIAL_EXE], COPY_ROOT), true);
+  assert.equal(shouldAutoApply([copy, OFFICIAL_EXE], COPY_ROOT), true);
+  assert.equal(shouldAutoApply([], COPY_ROOT), true);
 });
 
 test('运行模式判断容忍非数组输入', async () => {
   const { shouldAutoApply } = await import('../index.mjs');
-  const root = 'C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app';
-  assert.equal(shouldAutoApply(undefined, root), true);
-  assert.equal(shouldAutoApply(null, root), true);
-  assert.equal(shouldAutoApply('C:\\Program Files\\WindowsApps\\Claude_19_x64__x\\app\\Claude.exe\n', root), true);
-  assert.equal(shouldAutoApply('C:\\Users\\x\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app\\claude.exe\n', root), false);
+  assert.equal(shouldAutoApply(undefined, COPY_ROOT), true);
+  assert.equal(shouldAutoApply(null, COPY_ROOT), true);
+  assert.equal(shouldAutoApply(OFFICIAL_EXE + '\n', COPY_ROOT), true);
+  assert.equal(shouldAutoApply(path.join(COPY_ROOT, 'claude.exe') + '\n', COPY_ROOT), false);
 });
 
 test('副本路径判断需要目录边界', async () => {
   const { shouldAutoApply } = await import('../index.mjs');
-  const root = 'C:\\Users\\u\\AppData\\Local\\Claude-3p\\zh-plus\\copy\\app';
-  assert.equal(shouldAutoApply([root + '\\claude.exe'], root), false);
-  assert.equal(shouldAutoApply([root + '-old\\claude.exe'], root), true);
-  assert.equal(shouldAutoApply([root + '-old\\claude.exe', 'C:\\Program Files\\WindowsApps\\Claude_19_x64__x\\app\\Claude.exe'], root), true);
+  const root = path.join('TEST_ROOT', 'copy', 'app');
+  assert.equal(shouldAutoApply([root + path.sep + 'claude.exe'], root), false);
+  assert.equal(shouldAutoApply([root + '-old' + path.sep + 'claude.exe'], root), true);
+  assert.equal(shouldAutoApply([root + '-old' + path.sep + 'claude.exe', OFFICIAL_EXE], root), true);
 });
 
 test('版本归一化：尾部 .0 不影响更新判断', async () => {
