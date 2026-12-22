@@ -251,6 +251,7 @@ try {
     $seen=[Collections.Generic.HashSet[string]]::new()
     $timedOut=[Collections.Generic.HashSet[string]]::new()
     $appliedAt=@{}
+    $failedAt=@{}
     $observedProcess=$null
     [void][Reflection.Assembly]::LoadFrom($native)
     $before=0
@@ -259,9 +260,10 @@ try {
     }
     if ($SkipClaudeStartedThrough -gt 0) { $report.skipClaudeStartedThrough=$SkipClaudeStartedThrough.ToString() }
     $deadline=if ($ParentProcessId -or $HostProcessId) {[datetime]::MaxValue} else {(Get-Date).AddSeconds($WatchSeconds)}
+    $suspended=$false
     Save-Report
     if ($setupReady -and (Test-Owner) -and !(Test-Path -LiteralPath $report.stopFile)) { Write-Output ('Watching original Claude'+$(if ($ParentProcessId -or $HostProcessId) {' while plugin host and options are current.'} else {' for '+$WatchSeconds+' seconds.'})+' Stop file: '+$report.stopFile) }
-    while ($setupReady -and (Get-Date) -lt $deadline -and !(Test-Path -LiteralPath $report.stopFile) -and (Test-Owner)) {
+    while ($setupReady -and !$suspended -and (Get-Date) -lt $deadline -and !(Test-Path -LiteralPath $report.stopFile) -and (Test-Owner)) {
       Clear-SetupNotice
       $candidates=@(Get-Process -Name Claude -ErrorAction SilentlyContinue | ForEach-Object {
         try {
@@ -288,6 +290,17 @@ try {
           if ($baseline) { [void]$seen.Add($key); continue }
           if ($seen.Contains($key)) { continue }
           if ($appliedAt.ContainsKey($key) -and ((Get-Date)-$appliedAt[$key]).TotalMilliseconds -lt 60000) { continue }
+          # 按进程会话计数（窗口 handle 会变但会话不变），避免对已中文/无法注入的会话无限重试；
+          # Claude 重启后 ticks 变化生成新 processKey，会重新尝试。
+          $processKey="$($candidate.pid):$($candidate.ticks)"
+          if ($failedAt.ContainsKey($processKey) -and $failedAt[$processKey] -ge 3) {
+            if (!$report.injectionSuspended) {
+              $report.injectionSuspended=$true; Save-Report
+              Write-Output (@{state='InjectionSuspended';applicationPid=$candidate.pid;reason='repeated failures';attempt=$failedAt[$processKey]} | ConvertTo-Json -Compress)
+              $suspended=$true
+            }
+            break
+          }
           if (!(Test-WatchTarget $candidate.pid $candidate.ticks)) { break }
           $kind=Get-WatchWindowKind $window $candidate
           if (!$candidate.fresh -and $kind -eq 'main') { [void]$seen.Add($key); continue }
@@ -299,18 +312,26 @@ try {
             Write-Output ($result | ConvertTo-Json -Compress)
             continue
           }
-          if ($result.scriptSubmitted -or $result.state -notin @('DeferredNoForegroundClaude','FocusChanged','FocusChangedBeforeExecute','ForegroundActivationDenied','DevToolsNotForeground','ApplicationExited','WindowNotReady','FrontendFocusNotVerified','ConsoleFocusNotVerified','ConsoleValueNotVerified','ConsolePromptNotEmpty','ApplicationIdentityChanged','ExistingFileDialog')) {
+          $isFailure = $result.state -in @('DeferredNoForegroundClaude','FocusChanged','FocusChangedBeforeExecute','ForegroundActivationDenied','DevToolsNotForeground','ApplicationExited','WindowNotReady','FrontendFocusNotVerified','ConsoleFocusNotVerified','ConsoleValueNotVerified','ConsolePromptNotEmpty','ApplicationIdentityChanged','ExistingFileDialog','CatalogDialogNotAvailable','ApplicationNotAcknowledged')
+          if (!$isFailure -or $result.scriptSubmitted) {
             [void]$seen.Add($key)
-            if ($result.state -eq 'Applied') { $appliedAt[$key]=Get-Date }
+            if ($result.state -eq 'Applied') { $appliedAt[$key]=Get-Date; $failedAt.Remove($processKey) }
             Write-Output ($result | ConvertTo-Json -Compress)
           } else {
-            Write-Output (@{state='WaitingForClaude';applicationPid=$candidate.pid} | ConvertTo-Json -Compress)
+            # 窗口未就绪类失败按会话计数；达到阈值后停止对该会话的无效重试。
+            # Claude 重启后 ticks 变化生成新的 processKey，会重新尝试。
+            $failedAt[$processKey]=1+[int]$failedAt[$processKey]
+            Write-Output (@{state='WaitingForClaude';applicationPid=$candidate.pid;attempt=$failedAt[$processKey]} | ConvertTo-Json -Compress)
           }
         }
         $seen.IntersectWith($present)
         $timedOut.IntersectWith($present)
         foreach ($k in @($appliedAt.Keys)) {
           if (!$present.Contains($k) -or ((Get-Date)-$appliedAt[$k]).TotalMilliseconds -ge 60000) { $appliedAt.Remove($k) }
+        }
+        # 只保留当前仍存活进程会话的失败计数，避免长期运行内存增长。
+        foreach ($k in @($failedAt.Keys)) {
+          if ($k -ne $processKey) { $failedAt.Remove($k) }
         }
       }
       Start-Sleep -Milliseconds 500

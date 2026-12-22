@@ -114,3 +114,16 @@ test('注入失败时立即注入按钮恢复可用', async () => {
   assert.equal(nodes.get('ui-apply').disabled, false);
   assert.equal(nodes.get('ui-apply').textContent, '立即注入');
 });
+
+test('InjectionSuspended 显示为已暂停而非注入失败', async () => {
+  const status = {
+    version: '0.5.30', activeMode: 'inject', runningClaude: [], suggestion: null,
+    copy: { level: 'ok', label: '可用', stale: false, copy: { exists: true }, catalogs: { keys: 1 } },
+    ui: { enabled: true, locale: 'zh-Hans', info: { baseKeys: 1 }, auto: { running: true, owner: true, standby: false, last: { state: 'InjectionSuspended' }, level: 'warn', label: '已暂停，等待下次窗口', runtime: { dirs: 1 } } }
+  };
+  const dom = makeDom(status);
+  const fn = new Function(...Object.keys(dom.sandbox), app);
+  fn(...Object.values(dom.sandbox));
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(dom.nodes.get('ui-badge').textContent, '已暂停，等待下次窗口');
+});

@@ -121,7 +121,8 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const autoState = auto ?? {};
     const copyMode = activeMode === 'copy';
     // 注入失败/守护状态只在注入模式有意义；副本模式启动即中文，与注入无关。
-    if (!copyMode && config.ui.enabled && autoState.last && autoState.last.state !== 'Applied' && autoState.last.label !== 'persisted') return { level: 'bad', text: '上次注入失败，点「一键修复」重试', action: 'repair' };
+    if (!copyMode && config.ui.enabled && autoState.last && autoState.last.state !== 'Applied' && autoState.last.state !== 'InjectionSuspended' && autoState.last.label !== 'persisted') return { level: 'bad', text: '上次注入失败，点「一键修复」重试', action: 'repair' };
+    if (!copyMode && autoState.last?.state === 'InjectionSuspended') return { level: 'warn', text: '已暂停注入，等待下次 Claude 窗口', action: null };
     if (copyState.stale) return { level: 'warn', text: '官方版本已更新，建议重建中文副本', action: 'copy-build' };
     if (!copyMode && config.ui.enabled && config.ui.autoApply && !autoState.running) return { level: 'warn', text: '自动汉化守护未运行，点「一键修复」恢复', action: 'repair' };
     if (!copyMode && config.ui.enabled && autoState.standby) return { level: 'warn', text: '守护处于备用，另一个宿主持有锁', action: null };
@@ -141,7 +142,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const copyState = copyZh.status();
     const autoState = autoApply.status();
     return {
-      version: '0.5.30',
+      version: '0.5.31',
       hosted,
       stateDirectory: directory,
       activeMode,

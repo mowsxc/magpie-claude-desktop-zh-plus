@@ -25,7 +25,7 @@ test('看守用带时间戳的窗口抑制表，避免句柄短暂消失后重�
 
 test('看守不再写独立会话标记，状态统一由宿主 apply-state.json 管理', () => {
   assert.doesNotMatch(script, /applied\.session\.json/, '已移除重复状态文件');
-  assert.match(script, /if \(\$result\.state -eq 'Applied'\) \{ \$appliedAt\[\$key\]=Get-Date \}/, '仅维护内存抑制表');
+  assert.match(script, /if \(\$result\.state -eq 'Applied'\) \{ \$appliedAt\[\$key\]=Get-Date; \$failedAt\.Remove\(\$processKey\) \}/, '仅维护内存抑制表');
 });
 
 test('skipTicks 判断带容差，避免 .NET/JS ticks 亚秒精度差导致误判为新会话', () => {
@@ -56,4 +56,20 @@ test('Get-RuntimeHash 对空路径显式报错，避免 $null 触发参数绑定
 test('ps1 脚本必须带 UTF-8 BOM（Windows PowerShell 5.1 中文解析需要）', () => {
   const buf = fs.readFileSync(new URL('../scripts/test-runtime-autoload.ps1', import.meta.url));
   assert.deepEqual([...buf.subarray(0, 3)], [0xEF, 0xBB, 0xBF], '脚本需要 UTF-8 BOM');
+});
+
+test('同一会话连续失败达阈值后停止无效重试，新会话会重置', () => {
+  assert.match(script, /\$failedAt=@\{\}/, '失败计数表');
+  assert.match(script, /\$failedAt\[\$processKey\] -ge 3/, '按会话计数阈值');
+  assert.match(script, /CatalogDialogNotAvailable/, '文件框失败计入');
+  assert.match(script, /\$failedAt\.Remove\(\$processKey\)/, '成功后清除');
+});
+
+test('连续失败达到阈值后输出 InjectionSuspended 并退出看守，宿主长退避', () => {
+  assert.match(script, /state='InjectionSuspended'/, '输出暂停状态');
+  assert.match(script, /\$suspended=\$true/, '置暂停标志');
+  assert.match(script, /!\$suspended -and \(Get-Date\) -lt \$deadline/, '循环检查暂停标志');
+  const auto = fs.readFileSync(new URL('../lib/autoapply.mjs', import.meta.url), 'utf8');
+  assert.match(auto, /result\.state === 'InjectionSuspended'/, '宿主捕获暂停');
+  assert.match(auto, /watch-suspended-backoff/, '宿主长退避');
 });
