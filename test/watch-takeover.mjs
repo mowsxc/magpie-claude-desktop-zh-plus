@@ -20,3 +20,10 @@ test('runInjection 保留已消费的 JSON 行，finish 时能解析到状态', 
   assert.match(auto, /jsonLines\.push\(line\)/, '流处理时保存');
   assert.match(auto, /\[\.\.\.jsonLines\]\.reverse\(\)/, 'finish 从保存行里取最后一条');
 });
+
+test('看守 pid 记录并用于清理旧看守', () => {
+  const auto = fs.readFileSync(new URL('../lib/automation.mjs', import.meta.url), 'utf8');
+  assert.match(auto, /watch\.pid/, '存在 pid 记录文件');
+  assert.match(auto, /process\.kill\(oldPid, 0\)/, '检查旧 pid 存活');
+  assert.match(auto, /process\.kill\(oldPid, 'SIGTERM'\)|process\.kill\(oldPid\)/, 'kill 旧看守');
+});

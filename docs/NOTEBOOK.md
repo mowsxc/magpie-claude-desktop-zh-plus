@@ -424,6 +424,17 @@
 - 插件无法强制 Magpie 宿主在更新时 dispose 旧实例；用户遇到残留污染时，
   Magpie 里彻底关闭插件再开 / 清 runtime 目录可恢复。UI 已有 Failed to fetch 重试与指引。
 
+## 2026-12-22 自动清理残留看守（避免用户手动清）
+
+### 现象
+- 残留旧看守持 mutex 导致反复失败；用户需手动清 runtime/进程才能恢复。
+
+### 修复（0.5.21）
+- startWatcher spawn 后写 watch.pid 到 runDir；退出时清理。
+- stopStaleWatchers 增强：除写 watch.stop，还读旧 runDir 的 watch.pid，
+  若旧 pid 仍存活则直接 kill（覆盖"旧看守卡在 mutex 等待读不到 stop"的情况）。
+- 测试：watch-takeover.mjs 加 pid 记录/kill 断言。全量 80/80 通过。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
