@@ -61,5 +61,22 @@ test('fetch 失败时递增重试并给出重新打开页面的指引', () => {
 test('启动器跳转前探测 console 端口可达，避免跳到更新后的死端口', () => {
   const src = fs.readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
   assert.match(src, /fetch\(url\.origin \+ '\/'/, '探测 console 可达');
-  assert.match(src, /if \(alive\)[\s\S]{0,100}location\.replace/, '可达才跳转');
+  assert.match(src, /if \(alive\)[\s\S]{0,220}location\.replace/, '可达才跳转');
+});
+
+test('启动器连不上时自动重载自愈，最多 3 次', () => {
+  const src = fs.readFileSync(new URL('../page/app.js', import.meta.url), 'utf8');
+  assert.match(src, /claude-zh-plus-boot-reloads/, '有重载计数');
+  assert.match(src, /if \(n < 3\)[\s\S]{0,200}location\.reload\(\)/, '少于3次自动重载');
+  assert.match(src, /removeItem\('claude-zh-plus-boot-reloads'\)/, '连上后重置');
+});
+
+test('page 与插件列表图标视觉一致（同为“中”字图标）', () => {
+  const png = fs.readFileSync(new URL('../page/icon.png', import.meta.url));
+  const root = fs.readFileSync(new URL('../icon.png', import.meta.url));
+  assert.deepEqual(png, root, '两个 PNG 图标字节一致');
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const b64 = pkg.magpie.icon.match(/base64,([^"']+)/)?.[1] ?? '';
+  const svg = Buffer.from(b64, 'base64').toString('utf8');
+  assert.ok(svg.includes('中'), '插件列表图标 SVG 含“中”字');
 });

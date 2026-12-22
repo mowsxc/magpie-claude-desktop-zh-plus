@@ -42,6 +42,7 @@
             alive = res.ok;
           } catch { /* 旧端口不可达 */ }
           if (alive) {
+            try { sessionStorage.removeItem('claude-zh-plus-boot-reloads'); } catch { /* 忽略 */ }
             url.hash = new URLSearchParams({ token, frame: '1' });
             location.replace(url.href);
             return;
@@ -50,6 +51,19 @@
       }
       if (attempt < 11) await new Promise(resolve => setTimeout(resolve, 1000));
     }
+    // 插件更新后宿主会重建工具路由；自动重载本页重新读取 session，
+    // 让新实例写入的新 console 地址生效（最多 3 次，避免无限刷新）。
+    try {
+      const key = 'claude-zh-plus-boot-reloads';
+      const n = Number(sessionStorage.getItem(key) || 0);
+      if (n < 3) {
+        sessionStorage.setItem(key, String(n + 1));
+        status.textContent = '正在重新连接插件…';
+        setTimeout(() => location.reload(), 1200);
+        return;
+      }
+      sessionStorage.removeItem(key);
+    } catch { /* 无 storage 时走手动重试 */ }
     status.textContent = '暂时无法连接插件宿主。请确认插件已启用，然后重试。';
     retry.hidden = false;
   }
