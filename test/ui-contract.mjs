@@ -50,3 +50,10 @@ test('当前运行模式高亮对应模式卡片', () => {
 test('诊断页超过 30 秒自动刷新', () => {
   assert.match(js, /Date\.now\(\) - lastDiagAt > 30000/, '诊断页带 staleness 刷新');
 });
+
+test('fetch 失败时重试一次并给出更新后重新打开页面的指引', () => {
+  const src = fs.readFileSync(new URL('../ui/app.js', import.meta.url), 'utf8');
+  assert.match(src, /async function call\(name, args = \{\}, retry = true\)/, 'call 带重试参数');
+  assert.match(src, /if \(retry\) \{ await new Promise\(r => setTimeout\(r, 600\)\); return call\(name, args, false\)/, '失败重试一次');
+  assert.match(src, /插件刚更新时请重新打开本页，或重启 Magpie/, '有明确指引');
+});

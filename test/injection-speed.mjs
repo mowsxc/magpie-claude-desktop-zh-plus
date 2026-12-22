@@ -12,7 +12,7 @@ const payload = fs.readFileSync(path.join(ROOT, 'lib/payload.mjs'), 'utf8');
 test('注入看守轮询间隔缩短（保留退避）', () => {
   assert.match(autoapply, /RETRY_DELAY_MS\s*=\s*2000/);
   assert.match(autoapply, /REBIND_POLL_MS\s*=\s*2000/);
-  assert.match(autoapply, /RESTART_MIN_MS\s*=\s*2000/);
+  assert.match(autoapply, /RESTART_MIN_MS\s*=\s*5000/, '重启间隔需 >= mutex 等待窗口，避免新看守抢不到锁');
   assert.match(autoapply, /RESTART_MAX_MS\s*=\s*60000/, '退避上限保留');
 });
 

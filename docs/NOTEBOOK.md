@@ -302,6 +302,27 @@
 - 未动：身份校验/marker 唯一化等安全闸门（缩短会牺牲可靠性）。
 - 测试：injection-speed.mjs 5 项；bridge 编译+自测通过；全量 72/72。
 
+## 2026-12-22 更新后 Failed to fetch / 热重载真相
+
+### 现象
+- 切官方版、更新插件但 Magpie 未重启 → 控制台提示 Failed to fetch。
+
+### 根因
+- UI 页面 fetch `/api/tool/{name}`（Magpie 宿主 API，相对路径）。插件更新后宿主工具路由可能短暂指向旧实例，
+  网络层 fetch 直接抛 TypeError（Failed to fetch），当前 call() 无捕获、无提示 → 用户看到裸错误。
+- 真正"热重载"由 Magpie 宿主控制（侧栏页面是否重新绑定新工具路由），插件层无法强制。
+- 附带发现：0.5.15 把 RESTART_MIN 降到 2s，短于 ps1 mutex 等待窗口 6s，导致更新后新看守抢不到锁，
+  日志大量 "already owns this application" —— 这个优化反而制造了问题。
+
+### 修复（0.5.16）
+- UI call()：fetch 网络层失败时重试一次（600ms），仍失败给明确指引"插件刚更新请重新打开本页或重启 Magpie"。
+- RESTART_MIN 恢复 5000（>= mutex 等待窗口），消除 "already owns" 抖动；RETRY/REBIND 仍 2s。
+- 测试：UI 重试指引断言、RESTART_MIN 断言。全量 73/73 通过。
+
+### 热重载结论
+- 插件无法强制 Magpie 侧栏页面热重载工具路由；能做的是失败重试 + 明确指引。
+- 用户侧最短路径：更新后重新打开插件页（不必重启整个 Magpie/Claude）；若仍失败再重启 Magpie。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。

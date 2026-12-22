@@ -39,12 +39,19 @@
     clearTimeout(bannerTimer);
     if (!bad) bannerTimer = setTimeout(() => { banner.hidden = true; }, 7000);
   }
-  async function call(name, args = {}) {
-    const response = await fetch('/api/tool/' + name, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-console-token': token },
-      body: JSON.stringify(args)
-    });
+  async function call(name, args = {}, retry = true) {
+    let response;
+    try {
+      response = await fetch('/api/tool/' + name, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-console-token': token },
+        body: JSON.stringify(args)
+      });
+    } catch (error) {
+      // 插件更新后宿主可能短暂断开工具路由；重试一次，仍失败则给出明确指引。
+      if (retry) { await new Promise(r => setTimeout(r, 600)); return call(name, args, false); }
+      throw new Error('连接插件失败（' + (error?.message || 'Failed to fetch') + '）。插件刚更新时请重新打开本页，或重启 Magpie 后重试。');
+    }
     if (response.status === 401) throw new Error('令牌无效或已过期，请重新加载插件或重新打开本页。');
     const data = await response.json().catch(() => null);
     if (!data) throw new Error('响应异常（' + response.status + '）');
