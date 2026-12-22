@@ -85,19 +85,27 @@ try {
   [void][IO.Directory]::CreateDirectory($buildRun)
   $source=Join-Path $buildRun 'RuntimeConsoleBridge.cs'
   [IO.File]::WriteAllBytes($source,[IO.File]::ReadAllBytes((Join-Path $repo 'integrations/windows-runtime/RuntimeConsoleBridge.cs')))
-  $compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-  $gac=Join-Path $env:WINDIR 'Microsoft.NET/assembly/GAC_MSIL'
-  $references=@('UIAutomationClient','UIAutomationTypes','WindowsBase') | ForEach-Object {
-    $found=@([IO.Directory]::GetFiles((Join-Path $gac $_),($_.ToString()+'.dll'),[IO.SearchOption]::AllDirectories))
-    if ($found.Count -ne 1) { throw 'Windows UI Automation reference is missing or ambiguous.' }
-    '/reference:'+$found[0]
-  }
+  $sourceHash=Get-RuntimeHash $source
   $native=Join-Path $buildRun 'RuntimeConsoleBridge.exe'
-  & $compiler /nologo /target:exe /platform:x64 /codepage:65001 ('/out:'+$native) @references $source
-  if ($LASTEXITCODE -ne 0) { throw 'Runtime console adapter compilation failed.' }
+  # 按源码哈希缓存编译产物：源码不变时跳过 csc，缩短每次看守启动开销。
+  $cacheExe=Join-Path $BuildDirectory ("bridge-"+$sourceHash+".exe")
+  if (Test-Path -LiteralPath $cacheExe) {
+    [IO.File]::Copy($cacheExe,$native,$true)
+  } else {
+    $compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    $gac=Join-Path $env:WINDIR 'Microsoft.NET/assembly/GAC_MSIL'
+    $references=@('UIAutomationClient','UIAutomationTypes','WindowsBase') | ForEach-Object {
+      $found=@([IO.Directory]::GetFiles((Join-Path $gac $_),($_.ToString()+'.dll'),[IO.SearchOption]::AllDirectories))
+      if ($found.Count -ne 1) { throw 'Windows UI Automation reference is missing or ambiguous.' }
+      '/reference:'+$found[0]
+    }
+    & $compiler /nologo /target:exe /platform:x64 /codepage:65001 ('/out:'+$native) @references $source
+    if ($LASTEXITCODE -ne 0) { throw 'Runtime console adapter compilation failed.' }
+    try { [IO.File]::Copy($native,$cacheExe,$true) } catch { }
+  }
   $selfTest=(& $native --self-test $PID | ConvertFrom-Json)
   if ($LASTEXITCODE -ne 0 -or $selfTest.state -ne 'SelfTestPassed') { throw 'Runtime adapter self-test failed.' }
-  $report=@{ startedAt=(Get-Date).ToString('o'); compiled=$true; adapterSourceSha256=(Get-RuntimeHash $source); selfTest=$selfTest; mode='BuildOnly'; events=@(); stopFile=$(if ($StopFile) {[IO.Path]::GetFullPath($StopFile)} else {Join-Path $buildRun 'stop'}); parentBound=[bool]$ParentProcessId }
+  $report=@{ startedAt=(Get-Date).ToString('o'); compiled=$true; adapterSourceSha256=$sourceHash; selfTest=$selfTest; mode='BuildOnly'; events=@(); stopFile=$(if ($StopFile) {[IO.Path]::GetFullPath($StopFile)} else {Join-Path $buildRun 'stop'}); parentBound=[bool]$ParentProcessId }
   $reportFile=Join-Path $buildRun 'result.json'
   function Save-Report { $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $reportFile -Encoding UTF8 }
   function Clear-SetupNotice {
@@ -162,19 +170,19 @@ try {
   }
   function Get-WatchWindowKind([long]$window,$candidate) {
     $arguments=@('--classify-window',$bundle.sourceExecutable,$candidate.pid.ToString(),$candidate.ticks.ToString(),$window.ToString(),$candidate.main.ToString())
-    $result=Invoke-NativeAdapter $native $arguments 5000 $candidate.pid $candidate.ticks
+    $result=Invoke-NativeAdapter $native $arguments 2000 $candidate.pid $candidate.ticks
     if ($result.state -eq 'WindowClassified') { return $result.kind }
   }
   function Invoke-Adapter([int]$watchPid=0,[long]$watchStart=0,[long]$window=0,[string]$kind) {
-    $adapterArgs=@($bundle.sourceExecutable,$bundle.payload,$bundle.payloadSha256,$bundle.successMarker,'25000')
+    $adapterArgs=@($bundle.sourceExecutable,$bundle.payload,$bundle.payloadSha256,$bundle.successMarker,'15000')
     if ($bundle.version -eq 2) { $adapterArgs+=@($bundle.catalogFile,$bundle.catalogSha256) }
     if ($ParentProcessId) { $adapterArgs+=@('--parent',$ParentProcessId.ToString(),$parentStartedTicks.ToString(),$ParentExecutable,'--registry',$RegistryFile,$RegistrySha256) }
     if ($watchPid) { $adapterArgs+=@('--watch-target',$watchPid.ToString(),$watchStart.ToString()) }
     if ($window) { $adapterArgs+=@('--watch-window',$window.ToString(),$kind) }
     if ($ActivateClaude) { $adapterArgs+=@('--activate-claude') }
     # Frontend focus, DevTools discovery and acknowledgement have independent
-    # 25-second budgets. Allow time for the catalog picker and readback too.
-    $result=Invoke-NativeAdapter $native $adapterArgs 120000 $watchPid $watchStart
+    # 15-second budgets. Allow time for the catalog picker and readback too.
+    $result=Invoke-NativeAdapter $native $adapterArgs 90000 $watchPid $watchStart
     $event=@{ time=(Get-Date).ToString('o'); state=$result.state; applicationPid=$result.applicationPid; applicationStartTicks=$result.applicationStartTicks }
     if ($window) { $event.windowHandle=$window.ToString(); $event.windowKind=$kind }
     foreach ($count in @('uiNodes','tabItems','editInputs','consoleLabels','promptValueLength','writtenValueLength','filenameCandidates','openCandidates','observedForegroundPid','promptProcessId','focusedProcessId','pickerForegroundPid','pickerOwnerPid','pickerZeroForegroundSamples','pickerIdentityBits','pickerVisibilityWaits')) {
@@ -308,7 +316,7 @@ try {
           if (!$present.Contains($k) -or ((Get-Date)-$appliedAt[$k]).TotalMilliseconds -ge 60000) { $appliedAt.Remove($k) }
         }
       }
-      Start-Sleep -Seconds 2
+      Start-Sleep -Milliseconds 500
     }
   }
   $report.finishedAt=(Get-Date).ToString('o')

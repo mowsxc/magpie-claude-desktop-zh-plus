@@ -284,6 +284,24 @@
   不依赖 config.locale 为 en-US，所以写 zh-Hans 不会与注入冲突。
 - 结论：通用、原生、可复现，保留。
 
+## 2026-12-22 注入无感性/速度优化（注入模式）
+
+用户问：能否检测界面"已加载完成"ms 级注入；做不到无感就加快速度。调研结论：
+- 延迟来源：autoapply 10s 重试/rebind/restart、ps1 2s 轮询、adapter 25s×N 内部预算、
+  catalog picker 15s、payload 15s 回执、每次 csc 编译 bridge。
+-  catalog 不能内嵌：base catalog 4.6MB，UIA SetValue 写进 DevTools 极慢/超时——外嵌是必然（cs:2 也禁 clipboard）。
+
+### 优化（0.5.15，全为注入模式，通用无副作用）
+- autoapply：RETRY_DELAY/REBIND_POLL/RESTART_MIN 10s/10s/5s → 2s/2s/2s（退避上限 60s 保留）。
+- ps1：Watch 主循环 sleep 2s → 500ms；adapter 总超时 120s → 90s；内部预算 25s → 15s；窗口分类 5s → 2s。
+- payload：RECEIPT 等待 15s → 5s（外层 200ms 轮询不变）。
+- bridge：DialogVisibilityWaitMs 5s → 1s（同步 SelfTest 断言）；SelectCatalog 15s → 5s（3 处）；
+  前台等待 1s → 500ms（3 处）；Apply 默认预算 25s → 15s。
+- bridge 编译产物按源码哈希缓存到 BuildDirectory，命中跳过 csc。
+- 未做：UIA 事件订阅（ms 级）——改动大、生命周期/泄漏风险高；500ms 轮询已把最坏延迟降到 0.5s，安全通用优先。
+- 未动：身份校验/marker 唯一化等安全闸门（缩短会牺牲可靠性）。
+- 测试：injection-speed.mjs 5 项；bridge 编译+自测通过；全量 72/72。
+
 ### 约定
 - 两份桥接源码 (`integrations/windows-runtime/` 与 `windows-runtime/`) 必须字节一致。
 - 用户未更新到 0.5.2；本轮改动同样需先全量验证再推送，由用户决定何时更新。
