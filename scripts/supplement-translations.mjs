@@ -139,6 +139,17 @@ function main() {
   for (const [k, zh] of OVERRIDES) {
     if (map[k] !== zh) { map[k] = zh; overridden += 1; }
   }
+  // 清理上游译文里的零宽/双向控制字符，避免 magpie 报「隐藏文字」。
+  const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u00AD]/g;
+  let cleaned = 0;
+  for (const [k, v] of Object.entries(map)) {
+    if (typeof v !== 'string' || !INVISIBLE.test(v)) continue;
+    INVISIBLE.lastIndex = 0;
+    map[k] = v.replace(INVISIBLE, '');
+    cleaned += 1;
+  }
+  INVISIBLE.lastIndex = 0;
+
   const json = JSON.stringify(map);
   const hash = sha256(json);
   const target = path.join(BASE_DIR, `${hash}.json`);
@@ -155,7 +166,7 @@ function main() {
       try { fs.unlinkSync(path.join(BASE_DIR, name + '.meta.json')); } catch { /* 无 meta */ }
     }
   }
-  console.log(JSON.stringify({ added: Object.keys(additions).length, overridden, missingSource, total: meta.keys, hash, file: path.basename(target) }, null, 2));
+  console.log(JSON.stringify({ added: Object.keys(additions).length, overridden, cleaned, missingSource, total: meta.keys, hash, file: path.basename(target) }, null, 2));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) main();

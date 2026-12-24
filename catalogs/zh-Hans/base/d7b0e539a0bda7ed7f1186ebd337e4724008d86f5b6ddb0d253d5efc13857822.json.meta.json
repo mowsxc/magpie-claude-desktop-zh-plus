@@ -1,10 +1,10 @@
 {
   "locale": "zh-Hans",
   "kind": "base",
-  "sha256": "6cd74febb9d9ce0d211504e439350d21ae0e73ea71383b8e67416767aeaafac1",
+  "sha256": "d7b0e539a0bda7ed7f1186ebd337e4724008d86f5b6ddb0d253d5efc13857822",
   "importedAt": "2026-12-19T06:41:18.334Z",
   "keys": 64654,
   "source": "user-import-complete",
   "pluginVersion": "0.5.33",
-  "supplementedAt": "2026-12-24T15:02:10.115Z"
+  "supplementedAt": "2026-12-24T15:24:31.864Z"
 }
