@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
 import { stateDirectory } from './lib/paths.mjs';
 import { createLogger } from './lib/log.mjs';
 import { createConfigStore } from './lib/config.mjs';
 import { createConsole } from './lib/console.mjs';
-import { syncCatalogs, buildResponses, findClaudePackage, cleanCatalogDir } from './lib/catalog.mjs';
+import { syncCatalogs, buildResponses, findClaudePackage, cleanCatalogDir, isClaudePackageDir } from './lib/catalog.mjs';
 import { createInjector } from './lib/injector.mjs';
 import { prepareBundle, runInjection } from './lib/automation.mjs';
 import { createSessionPublisher } from './lib/session.mjs';
@@ -33,7 +36,10 @@ export function shouldAutoApply(paths, copyRoot) {
     const rest = lower.slice(root.length);
     return rest === '' || rest.startsWith('\\') || rest.startsWith('/');
   });
-  const officialRunning = list.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
+  const officialRunning = list.some((p) => {
+    const lower = String(p).toLowerCase().replaceAll('/', '\\');
+    return lower.includes('\\windowsapps\\') || isClaudePackageDir(path.dirname(path.dirname(String(p))));
+  });
   return !(copyRunning && !officialRunning);
 }
 
@@ -89,7 +95,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const paths = runningClaudePaths();
     const copyRoot = String(copyZh.patchedApp()).toLowerCase();
     const copyRunning = paths.some((p) => String(p).toLowerCase().startsWith(copyRoot));
-    const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
+    const officialRunning = paths.some((p) => isClaudePackageDir(path.dirname(path.dirname(String(p)))));
     if (copyRunning) {
       log('copy-autobuild-deferred', '中文副本正在运行，跳过本次重建');
       return;
@@ -137,12 +143,12 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const paths = runningClaudePaths();
     const copyRoot = String(copyZh.patchedApp()).toLowerCase();
     const copyRunning = paths.some((p) => String(p).toLowerCase().startsWith(copyRoot));
-    const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
+    const officialRunning = paths.some((p) => isClaudePackageDir(path.dirname(path.dirname(String(p)))));
     const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning ? 'inject' : 'standby';
     const copyState = copyZh.status();
     const autoState = autoApply.status();
     return {
-      version: '0.5.33',
+      version: require('./package.json').version,
       hosted,
       stateDirectory: directory,
       activeMode,
@@ -185,7 +191,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const copyState = copyZh.status();
     const copyRunning = !!copyState.copy?.running;
     const paths = runningClaudePaths();
-    const officialRunning = paths.some((p) => String(p).toLowerCase().includes('\\windowsapps\\claude_'));
+    const officialRunning = paths.some((p) => isClaudePackageDir(path.dirname(path.dirname(String(p)))));
     const anyRunning = copyRunning || officialRunning || (pkg ? (await listClaudeMains(path.join(pkg, 'app', 'Claude.exe'))).length > 0 : false);
     const runningHint = config.ui.enabled && config.ui.autoApply ? 'Claude 没有在运行，启动后会自动汉化' : 'Claude 没有在运行，手动启动后可点「立即注入」';
     const runningDetail = copyRunning && !officialRunning ? '中文副本运行中' : anyRunning ? `${paths.length || 1} 个主进程` : runningHint;

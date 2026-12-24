@@ -500,6 +500,9 @@ public static class RuntimeConsoleBridge {
                     if(stage==1 && matches[0].TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out pattern)) {
                         ((ExpandCollapsePattern)pattern).Expand(); return null;
                     }
+                    if(matches[0].TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out pattern)) {
+                        ((ExpandCollapsePattern)pattern).Expand(); return null;
+                    }
                     if(!matches[0].TryGetCurrentPattern(InvokePattern.Pattern,out pattern))return "DevToolsMenuNotInvokable";
                     ((InvokePattern)pattern).Invoke(); return null;
                 }
