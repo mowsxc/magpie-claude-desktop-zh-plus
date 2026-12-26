@@ -18,13 +18,30 @@
   [string]$SetupStateDirectory,
   [string]$SetupNodeExecutable,
   [string]$SetupCliPath,
-  [ValidateRange(0,3155378975999999999)][long]$SkipClaudeStartedThrough=0
+  [ValidateRange(0,3155378975999999999)][long]$SkipClaudeStartedThrough=0,
+  [string]$StateFile,
+  [switch]$ElevatedChild,
+  [string]$ResultFile
 )
 $ErrorActionPreference='Stop'
+$script:utf8NoBom=New-Object System.Text.UTF8Encoding($false)
+$script:stateFile=if ($StateFile) { [IO.Path]::GetFullPath($StateFile) } else { $null }
+function Write-State($value) {
+  $json=if ($value -is [string]) { $value } else { $value | ConvertTo-Json -Compress -Depth 6 }
+  Write-Output $json
+  if ($script:stateFile) { try { [IO.File]::AppendAllText($script:stateFile,$json+"`n",$script:utf8NoBom) } catch { } }
+}
+function Quote-ProcessArgument([string]$value) {
+  if ($value -eq '') { return '""' }
+  if ($value -notmatch '[\s"]') { return $value }
+  return '"' + ($value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
 if ($ApplyOnce -and $Watch) { throw 'Choose ApplyOnce or Watch.' }
 if ($ActivateClaude -and !($ApplyOnce -or $Watch)) { throw 'ActivateClaude requires ApplyOnce or Watch.' }
 if ($SkipClaudeStartedThrough -and !$Watch) { throw 'SkipClaudeStartedThrough requires Watch.' }
 if ($HostProcessId -and !$Watch) { throw 'HostProcessId requires Watch.' }
+if ($ElevatedChild -and !$ApplyOnce) { throw 'ElevatedChild requires ApplyOnce.' }
+if ($ResultFile -and !$ElevatedChild) { throw 'ResultFile requires ElevatedChild.' }
 if (($PreferenceFile -or $PreferenceHash) -and (!$Watch -or !$ParentProcessId -or !$PreferenceFile -or $PreferenceHash -notmatch '^(missing|[a-f0-9]{64})$')) { throw 'Invalid preference binding.' }
 if (($SetupProfileDirectory -or $SetupStateDirectory -or $SetupNodeExecutable -or $SetupCliPath) -and (!$Watch -or !$SetupProfileDirectory -or !$SetupStateDirectory -or !$SetupNodeExecutable -or !$SetupCliPath)) { throw 'First-launch setup requires a complete CLI/profile binding and Watch.' }
 if (($ParentProcessId -or $ParentExecutable -or $RegistryFile -or $RegistrySha256) -and (!$Watch -or !$ParentProcessId -or !$ParentExecutable -or !$RegistryFile -or $RegistrySha256 -notmatch '^[a-f0-9]{64}$' -or $ParentStartedBefore -eq [datetime]::MinValue)) { throw 'Parent-bound watch requires a complete owner and registry identity.' }
@@ -108,6 +125,7 @@ try {
   }
   $selfTest=(& $native --self-test $PID | ConvertFrom-Json)
   if ($LASTEXITCODE -ne 0 -or $selfTest.state -ne 'SelfTestPassed') { throw 'Runtime adapter self-test failed.' }
+  [void][Reflection.Assembly]::LoadFrom($native)
   $report=@{ startedAt=(Get-Date).ToString('o'); compiled=$true; adapterSourceSha256=$sourceHash; selfTest=$selfTest; mode='BuildOnly'; events=@(); stopFile=$(if ($StopFile) {[IO.Path]::GetFullPath($StopFile)} else {Join-Path $buildRun 'stop'}); parentBound=[bool]$ParentProcessId }
   $reportFile=Join-Path $buildRun 'result.json'
   function Save-Report { $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $reportFile -Encoding UTF8 }
@@ -204,8 +222,57 @@ try {
   }
   if ($ApplyOnce) {
     $report.mode='ApplyOnce'
-    $result=Invoke-Adapter
-    Write-Output ($result | ConvertTo-Json -Compress)
+    $result=$null
+    if (-not $ElevatedChild) {
+      $selfElevated=([RuntimeConsoleBridge]::ProcessElevated($PID) -eq 1)
+      if (-not $selfElevated) {
+        $targets=@()
+        foreach ($p in @(Get-Process -Name Claude -ErrorAction SilentlyContinue)) {
+          try {
+            $ip=$p.Path
+            if ([string]::IsNullOrEmpty($ip)) { $ip=[RuntimeConsoleBridge]::ProcessImagePath($p.Id) }
+            if ([string]::IsNullOrEmpty($ip) -or -not [string]::Equals([string]$ip,$bundle.sourceExecutable,[StringComparison]::OrdinalIgnoreCase)) { continue }
+            $wh=[long]$p.MainWindowHandle
+            if ($wh -eq 0) { $wh=[RuntimeConsoleBridge]::VisibleWindowHandle($p.Id) }
+            if ($wh -ne 0) { $targets+=@{ pid=$p.Id; elevated=([RuntimeConsoleBridge]::ProcessElevated($p.Id) -eq 1) } }
+          } catch { }
+        }
+        if ($targets.Count -ge 1 -and @($targets | Where-Object { $_.elevated }).Count -gt 0) {
+          $childResult=Join-Path $buildRun 'elevated-result.json'
+          $childArgs=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-Manifest',$manifestPath,'-ApplyOnce','-ActivateClaude','-BuildDirectory',$BuildDirectory,'-ElevatedChild','-ResultFile',$childResult)
+          if ($ParentProcessId) { $childArgs+=@('-ParentProcessId',$ParentProcessId.ToString(),'-ParentExecutable',$ParentExecutable,'-ParentStartedBefore',$ParentStartedBefore.ToString('o'),'-RegistryFile',$RegistryFile,'-RegistrySha256',$RegistrySha256) }
+          if ($StopFile) { $childArgs+=@('-StopFile',$StopFile) }
+          $child=$null
+          try {
+            $line=($childArgs | ForEach-Object { Quote-ProcessArgument ([string]$_) }) -join ' '
+            $child=Start-Process -FilePath (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList $line -Verb RunAs -PassThru -WindowStyle Hidden
+          } catch {
+            $result=[pscustomobject]@{ state='ElevationDenied'; errorKind='ElevationDenied'; scriptSubmitted=$false; applicationPid=$targets[0].pid; applicationStartTicks='0'; error=$_.Exception.Message }
+          }
+          if ($null -ne $child) {
+            $childDeadline=(Get-Date).AddSeconds(160)
+            while (-not $child.HasExited -and (Get-Date) -lt $childDeadline) { Start-Sleep -Milliseconds 250 }
+            if (-not $child.HasExited) { try { $child.Kill() } catch { } }
+            if (Test-Path -LiteralPath $childResult) {
+              try { $result=(Get-Content -LiteralPath $childResult -Raw) | ConvertFrom-Json } catch { $result=$null }
+            }
+            if ($null -eq $result) { $result=[pscustomobject]@{ state='AdapterError'; errorKind='ElevatedNoResult'; scriptSubmitted=$false; applicationPid=$targets[0].pid; applicationStartTicks='0' } }
+          }
+        }
+      }
+    }
+    if ($null -eq $result) {
+      $result=Invoke-Adapter
+      if ($ElevatedChild -and $ResultFile) {
+        try { [IO.File]::WriteAllText([IO.Path]::GetFullPath($ResultFile),($result | ConvertTo-Json -Compress),$script:utf8NoBom) } catch { }
+      }
+    }
+    $report.state=$result.state
+    $report.errorKind=$result.errorKind
+    $report.scriptSubmitted=[bool]$result.scriptSubmitted
+    if ($result.applicationPid) { $report.applicationPid=$result.applicationPid }
+    Save-Report
+    Write-State $result
   } elseif ($Watch) {
     $report.mode='Watch'
     $setupReady=$true
@@ -225,7 +292,7 @@ try {
         if (@(Get-Process -Name Claude -ErrorAction SilentlyContinue).Count -ne 0) {
           if (!$announced) {
             $report.setup=@{state='WaitingForNormalExit';changed=$false}; Save-Report
-            Write-Output ($report.setup | ConvertTo-Json -Compress); $announced=$true
+            Write-State $report.setup; $announced=$true
             Show-SetupNotice $false
           }
           Start-Sleep -Seconds 1; continue
@@ -244,7 +311,7 @@ try {
       if ($setup.state -eq 'RuntimeSetupReady') {
         if ($setup.changed -eq $true) { Show-SetupNotice $true }
         $report.setup=$setup; Save-Report
-        Write-Output ($setup | ConvertTo-Json -Compress)
+        Write-State $setup
       }
       $setupReady=$setup.state -eq 'RuntimeSetupReady'
     }
@@ -254,6 +321,7 @@ try {
     $failedAt=@{}
     $observedProcess=$null
     [void][Reflection.Assembly]::LoadFrom($native)
+    $selfElevated=([RuntimeConsoleBridge]::ProcessElevated($PID) -eq 1)
     $before=0
     if ($ParentProcessId) {
       if ($RegistryFile) { $before=(Get-Item -LiteralPath $RegistryFile).LastWriteTimeUtc.Ticks }
@@ -267,12 +335,16 @@ try {
       Clear-SetupNotice
       $candidates=@(Get-Process -Name Claude -ErrorAction SilentlyContinue | ForEach-Object {
         try {
-          if ($_.Path -ne $bundle.sourceExecutable) { return }
+          $imagePath=$_.Path
+          if ([string]::IsNullOrEmpty($imagePath)) { $imagePath=[RuntimeConsoleBridge]::ProcessImagePath($_.Id) }
+          if ([string]::IsNullOrEmpty($imagePath) -or -not [string]::Equals([string]$imagePath,$bundle.sourceExecutable,[StringComparison]::OrdinalIgnoreCase)) { return }
           $ticks=$_.StartTime.ToUniversalTime().Ticks
-          if ($_.MainWindowHandle -ne 0) {
+          $mainHandle=$_.MainWindowHandle
+          if ($mainHandle -eq 0) { $mainHandle=[IntPtr][RuntimeConsoleBridge]::VisibleWindowHandle($_.Id) }
+          if ($mainHandle -ne [IntPtr]::Zero) {
             # .NET StartTime.Ticks can differ from the JS-computed skipTicks by
             # sub-microsecond precision; allow 1s before treating it as a new session.
-            @{ pid=$_.Id; ticks=$ticks; main=$_.MainWindowHandle.ToInt64(); fresh=($ticks -ge $before -and $ticks -gt ($SkipClaudeStartedThrough + 10000000)) }
+            @{ pid=$_.Id; ticks=$ticks; main=$mainHandle.ToInt64(); elevated=([RuntimeConsoleBridge]::ProcessElevated($_.Id) -eq 1); fresh=($ticks -ge $before -and $ticks -gt ($SkipClaudeStartedThrough + 10000000)) }
           }
         } catch { }
       })
@@ -282,6 +354,7 @@ try {
         $baseline=!$candidate.fresh -and $observedProcess -ne $processKey
         $observedProcess=$processKey
         $present=[Collections.Generic.HashSet[string]]::new()
+        $elevationPending=$false
         foreach ($window in [RuntimeConsoleBridge]::WindowHandles($candidate.pid)) {
           $key="$($candidate.pid):$($candidate.ticks):$window"
           [void]$present.Add($key)
@@ -296,33 +369,45 @@ try {
           if ($failedAt.ContainsKey($processKey) -and $failedAt[$processKey] -ge 3) {
             if (!$report.injectionSuspended) {
               $report.injectionSuspended=$true; Save-Report
-              Write-Output (@{state='InjectionSuspended';applicationPid=$candidate.pid;reason='repeated failures';attempt=$failedAt[$processKey]} | ConvertTo-Json -Compress)
+              Write-State @{state='InjectionSuspended';applicationPid=$candidate.pid;reason='repeated failures';attempt=$failedAt[$processKey]}
               $suspended=$true
             }
             break
           }
           if (!(Test-WatchTarget $candidate.pid $candidate.ticks)) { break }
+          if ($candidate.elevated -and -not $selfElevated) { $elevationPending=$true; break }
           $kind=Get-WatchWindowKind $window $candidate
           if (!$candidate.fresh -and $kind -eq 'main') { [void]$seen.Add($key); continue }
           if (!$kind -or ![RuntimeConsoleBridge]::MaySchedule($window,$candidate.pid,$kind,[bool]$ActivateClaude)) { continue }
           if ((Test-Path -LiteralPath $report.stopFile) -or !(Test-Owner)) { break }
-          Write-Output (@{state='LoadingLanguage';applicationPid=$candidate.pid;windowKind=$kind} | ConvertTo-Json -Compress)
+          Write-State @{state='LoadingLanguage';applicationPid=$candidate.pid;windowKind=$kind}
           $result=Invoke-Adapter $candidate.pid $candidate.ticks $window $kind
           if ($result.state -eq 'AdapterTimeout' -and !$result.scriptSubmitted -and $timedOut.Add($key)) {
-            Write-Output ($result | ConvertTo-Json -Compress)
+            Write-State $result
             continue
           }
           $isFailure = $result.state -in @('DeferredNoForegroundClaude','FocusChanged','FocusChangedBeforeExecute','ForegroundActivationDenied','DevToolsNotForeground','ApplicationExited','WindowNotReady','FrontendFocusNotVerified','ConsoleFocusNotVerified','ConsoleValueNotVerified','ConsolePromptNotEmpty','ApplicationIdentityChanged','ExistingFileDialog','CatalogDialogNotAvailable','ApplicationNotAcknowledged')
           if (!$isFailure -or $result.scriptSubmitted) {
             [void]$seen.Add($key)
             if ($result.state -eq 'Applied') { $appliedAt[$key]=Get-Date; $failedAt.Remove($processKey) }
-            Write-Output ($result | ConvertTo-Json -Compress)
+            Write-State $result
           } else {
             # 窗口未就绪类失败按会话计数；达到阈值后停止对该会话的无效重试。
             # Claude 重启后 ticks 变化生成新的 processKey，会重新尝试。
             $failedAt[$processKey]=1+[int]$failedAt[$processKey]
-            Write-Output (@{state='WaitingForClaude';applicationPid=$candidate.pid;attempt=$failedAt[$processKey]} | ConvertTo-Json -Compress)
+            Write-State @{state='WaitingForClaude';applicationPid=$candidate.pid;attempt=$failedAt[$processKey]}
           }
+        }
+        if ($elevationPending) {
+          if (!$report.elevationRequired) {
+            $report.elevationRequired=$true
+            $report.state='ElevationRequired'
+            $report.applicationPid=$candidate.pid
+            $report.applicationStartTicks=$candidate.ticks.ToString()
+            Save-Report
+            Write-State @{state='ElevationRequired';applicationPid=$candidate.pid;applicationStartTicks=$candidate.ticks.ToString()}
+          }
+          break
         }
         $seen.IntersectWith($present)
         $timedOut.IntersectWith($present)
@@ -339,7 +424,7 @@ try {
   }
   $report.finishedAt=(Get-Date).ToString('o')
   Save-Report
-  @{report=$reportFile;native=$native;mode=$report.mode;selfTestPassed=($selfTest.state -eq 'SelfTestPassed');uiAttempted=($ApplyOnce -or $Watch);state=$report.state;scriptSubmitted=[bool]$report.scriptSubmitted} | ConvertTo-Json -Compress
+  Write-State @{report=$reportFile;native=$native;mode=$report.mode;selfTestPassed=($selfTest.state -eq 'SelfTestPassed');uiAttempted=($ApplyOnce -or $Watch);state=$report.state;scriptSubmitted=[bool]$report.scriptSubmitted}
 } finally {
   if ($script:setupIcon) { $script:setupIcon.Dispose() }
   if ($owned) { $mutex.ReleaseMutex() }

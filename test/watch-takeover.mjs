@@ -32,5 +32,5 @@ test('manifest 写入绝对路径，spawn 显式 cwd，避免 System32 误解析
   const auto = fs.readFileSync(new URL('../lib/automation.mjs', import.meta.url), 'utf8');
   assert.match(auto, /path\.resolve\(directory, 'runtime'/, 'runDir 用绝对路径');
   assert.match(auto, /sourceExecutable: path\.resolve\(/, 'exe 用绝对路径');
-  assert.equal((auto.match(/cwd: ROOT/g) || []).length, 2, '两处 spawn 都带 cwd');
+  assert.equal((auto.match(/cwd: ROOT/g) || []).length, 3, '三处 spawn 都带 cwd');
 });
