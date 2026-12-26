@@ -75,6 +75,10 @@ public static class RuntimeConsoleBridge {
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,EntryPoint="Process32FirstW")] static extern bool Process32First(IntPtr snapshot,ref PROCESSENTRY32 process);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,EntryPoint="Process32NextW")] static extern bool Process32Next(IntPtr snapshot,ref PROCESSENTRY32 process);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref int size);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returnLength);
 
     static readonly string[] PromptNames = { "Console prompt", "控制台提示符", "控制台提示", "主控台提示", "主控台提示符" };
     static uint Pid(IntPtr handle) { uint pid; GetWindowThreadProcessId(handle, out pid); return pid; }
@@ -88,6 +92,43 @@ public static class RuntimeConsoleBridge {
             return true;
         },IntPtr.Zero);
         return result.ToArray();
+    }
+    // 进程路径与权限探测：.NET Process.Path / WMI ExecutablePath 对高完整性级别
+    // 的同用户进程返回空，必须直接调用 QueryFullProcessImageName。
+    public static string ProcessImagePath(int pid) {
+        if(pid<=0)return null;
+        IntPtr process=OpenProcess(0x1000,false,pid);
+        if(process==IntPtr.Zero)return null;
+        try { var name=new StringBuilder(1024); int length=name.Capacity; return QueryFullProcessImageName(process,0,name,ref length)?name.ToString():null; }
+        finally { CloseHandle(process); }
+    }
+    // 1 = 提权令牌，0 = 普通令牌，-1 = 无法读取。
+    public static int ProcessElevated(int pid) {
+        if(pid<=0)return -1;
+        IntPtr process=OpenProcess(0x1000,false,pid);
+        if(process==IntPtr.Zero)return -1;
+        try {
+            IntPtr token;
+            if(!OpenProcessToken(process,8,out token))return -1;
+            try {
+                int length=0; GetTokenInformation(token,20,IntPtr.Zero,0,out length);
+                if(length<=0)return -1;
+                IntPtr buffer=Marshal.AllocHGlobal(length);
+                try {
+                    if(!GetTokenInformation(token,20,buffer,length,out length))return -1;
+                    return Marshal.ReadInt32(buffer)!=0?1:0;
+                } finally { Marshal.FreeHGlobal(buffer); }
+            } finally { CloseHandle(token); }
+        } finally { CloseHandle(process); }
+    }
+    public static long VisibleWindowHandle(int pid) {
+        long found=0;
+        EnumWindows(delegate(IntPtr h,IntPtr unused) {
+            if(found==0 && (int)Pid(h)==pid && IsWindowVisible(h) && ClassName(h)=="Chrome_WidgetWin_1" && GetWindow(h,4)==IntPtr.Zero &&
+                !Regex.IsMatch(Title(h),@"^(?:DevTools|Developer Tools) - ",RegexOptions.IgnoreCase)) found=h.ToInt64();
+            return true;
+        },IntPtr.Zero);
+        return found;
     }
     static bool SetupRoute(Uri uri) { return uri.AbsolutePath.TrimEnd('/')=="/setup-desktop-3p"; }
     static string RendererKind(Uri uri,bool setupControls,bool mainCandidate) {
@@ -978,6 +1019,11 @@ public static class RuntimeConsoleBridge {
         Require(!MatchesWatchTarget(10,100,10,101));
         Require(!MatchesWatchTarget(10,100,11,100));
         Require(MatchesWatchTarget(0,0,11,100));
+        var self=Process.GetCurrentProcess();
+        Require(ProcessImagePath(self.Id)!=null && ProcessImagePath(self.Id).EndsWith("RuntimeConsoleBridge.exe",StringComparison.OrdinalIgnoreCase));
+        Require(ProcessElevated(self.Id)==0 || ProcessElevated(self.Id)==1);
+        Require(ProcessElevated(0)==-1);
+        Require(VisibleWindowHandle(0)==0);
         Require(expectedParent==0?ParentId(Process.GetCurrentProcess().Id)>0:ParentId(Process.GetCurrentProcess().Id)==expectedParent);
     }
     static void Emit(string state,string errorKind) {

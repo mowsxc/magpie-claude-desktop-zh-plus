@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -13,7 +12,7 @@ import { createInjector } from './lib/injector.mjs';
 import { prepareBundle, runInjection } from './lib/automation.mjs';
 import { createSessionPublisher } from './lib/session.mjs';
 import { createAutoApply } from './lib/autoapply.mjs';
-import { closeDevTools, listClaudeMains } from './lib/claude.mjs';
+import { closeDevTools, listClaudeMains, listClaudeProcessesSync } from './lib/claude.mjs';
 import * as copyZh from './lib/copy/zh.js';
 
 // 归一化版本用于比较：19.39161.4 与 19.39161.4.0 视作同一版本。
@@ -73,9 +72,9 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
 
   function runningClaudePaths() {
     try {
-      const script = "$ErrorActionPreference='SilentlyContinue'; $all=@(Get-CimInstance Win32_Process -Filter \"Name='Claude.exe'\" | Where-Object { $_.ExecutablePath }); $ids=@($all | ForEach-Object { $_.ProcessId }); $all | Where-Object { $ids -notcontains $_.ParentProcessId } | ForEach-Object { $_.ExecutablePath }";
-      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
-      return String(out).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const all = listClaudeProcessesSync();
+      const ids = new Set(all.map((entry) => entry.pid));
+      return all.filter((entry) => !ids.has(Number(entry.parent))).map((entry) => entry.path);
     } catch { return []; }
   }
 
@@ -127,6 +126,8 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const autoState = auto ?? {};
     const copyMode = activeMode === 'copy';
     // 注入失败/守护状态只在注入模式有意义；副本模式启动即中文，与注入无关。
+    if (!copyMode && autoState.last?.state === 'ElevationDenied') return { level: 'bad', text: 'Claude 以管理员身份运行，需要管理员授权才能注入：点「一键修复」并允许', action: 'repair' };
+    if (!copyMode && autoState.last?.state === 'ElevationRequired') return { level: 'warn', text: '检测到管理员权限的 Claude，正在请求管理员授权', action: null };
     if (!copyMode && config.ui.enabled && autoState.last && autoState.last.state !== 'Applied' && autoState.last.state !== 'InjectionSuspended' && autoState.last.label !== 'persisted') return { level: 'bad', text: '上次注入失败，点「一键修复」重试', action: 'repair' };
     if (!copyMode && autoState.last?.state === 'InjectionSuspended') return { level: 'warn', text: '已暂停注入，等待下次 Claude 窗口', action: null };
     if (copyState.stale) return { level: 'warn', text: '官方版本已更新，建议重建中文副本', action: 'copy-build' };
@@ -196,6 +197,11 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const runningHint = config.ui.enabled && config.ui.autoApply ? 'Claude 没有在运行，启动后会自动汉化' : 'Claude 没有在运行，手动启动后可点「立即注入」';
     const runningDetail = copyRunning && !officialRunning ? '中文副本运行中' : anyRunning ? `${paths.length || 1} 个主进程` : runningHint;
     add('running', 'Claude 运行', anyRunning ? 'ok' : 'warn', runningDetail);
+    const claudeProcesses = listClaudeProcessesSync();
+    const elevatedClaude = claudeProcesses.some((entry) => entry.elevated && isClaudePackageDir(path.dirname(path.dirname(entry.path))));
+    add('elevation', '管理员权限', elevatedClaude ? 'warn' : 'ok',
+      elevatedClaude ? 'Claude 以管理员身份运行，注入需要管理员权限的辅助进程（会弹一次 UAC 授权）' : 'Claude 运行权限正常',
+      elevatedClaude ? '点「一键修复」并允许管理员授权；或在插件控制台里授权' : undefined);
     const officialVersion = copyState.install?.package ?? null;
     const copyVersion = copyState.copy?.version ?? null;
     add('version', '版本检查', copyState.stale ? 'warn' : 'ok',
