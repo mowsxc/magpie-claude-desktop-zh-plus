@@ -13,8 +13,9 @@ function Quote-ProcessArgument([string]$value) {
 }
 try {
   $line = (@($request.argList) | ForEach-Object { Quote-ProcessArgument ([string]$_) }) -join ' '
+  $launchExe = if ($request.executable) { [string]$request.executable } else { Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe' }
   $start = @{
-    FilePath = (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe')
+    FilePath = $launchExe
     ArgumentList = $line
     Verb = 'RunAs'
     PassThru = $true

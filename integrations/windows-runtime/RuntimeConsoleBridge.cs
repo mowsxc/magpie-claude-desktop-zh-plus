@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -932,6 +933,388 @@ public static class RuntimeConsoleBridge {
         }
         return "ApplicationNotAcknowledged";
     }
+    sealed class WatchCandidate {
+        public int pid;
+        public long ticks;
+        public long main;
+        public bool elevated;
+        public bool fresh;
+        public long[] windows;
+    }
+    sealed class AdapterOutcome {
+        public string rawJson;
+        public string state = "AdapterError";
+        public string errorKind = "";
+        public bool scriptSubmitted;
+        public int applicationPid;
+        public string applicationStartTicks = "0";
+    }
+    // 常驻看守：用 1 秒轮询替代 PowerShell 脚本循环，减少常驻内存与 CPU。
+    // 注入仍由同一 exe 的子进程执行，继承现有的超时、隔离与身份校验。
+    sealed class Watcher {
+        string sourceExe, payload, payloadSha, marker, catalog, catalogSha;
+        int manifestVersion;
+        bool activateClaude;
+        string buildDir, stopFile, stateFile, reportFile, selfExe;
+        int hostPid;
+        long hostStartTicks;
+        long skipTicks;
+        int pollMs = 1000;
+        bool selfElevated;
+        bool finished;
+        bool suspended;
+        bool elevationReported;
+        string lastState;
+        bool lastScriptSubmitted;
+        int lastPid;
+        string lastTicks = "0";
+        DateTime startedAt = DateTime.UtcNow;
+        readonly HashSet<string> seen = new HashSet<string>();
+        readonly HashSet<string> timedOut = new HashSet<string>();
+        readonly Dictionary<string, DateTime> appliedAt = new Dictionary<string, DateTime>();
+        readonly Dictionary<string, DateTime> unknownAt = new Dictionary<string, DateTime>();
+        readonly Dictionary<string, int> failedAt = new Dictionary<string, int>();
+        string observedProcess;
+        static readonly HashSet<string> FailureStates = new HashSet<string> {
+            "DeferredNoForegroundClaude","FocusChanged","FocusChangedBeforeExecute","ForegroundActivationDenied",
+            "DevToolsNotForeground","ApplicationExited","WindowNotReady","FrontendFocusNotVerified",
+            "ConsoleFocusNotVerified","ConsoleValueNotVerified","ConsolePromptNotEmpty","ApplicationIdentityChanged",
+            "ExistingFileDialog","CatalogDialogNotAvailable","ApplicationNotAcknowledged"
+        };
+
+        static string Arg(string[] args, string name) {
+            for(int i=0;i<args.Length-1;i++) if(args[i]==name) return args[i+1];
+            return null;
+        }
+        static bool HasArg(string[] args, string name) {
+            for(int i=0;i<args.Length;i++) if(args[i]==name) return true;
+            return false;
+        }
+        static string QuoteArg(string value) {
+            if(value==null) value="";
+            if(value.Length==0) return "\"\"";
+            if(!Regex.IsMatch(value,"[\\s\"]")) return value;
+            string escaped=Regex.Replace(value,"(\\\\*)\"","$1$1\\\"");
+            escaped=Regex.Replace(escaped,"(\\\\+)$","$1$1");
+            return "\""+escaped+"\"";
+        }
+        static string EscapeJson(string value) {
+            if(value==null) return "";
+            return value.Replace("\\","\\\\").Replace("\"","\\\"").Replace("\r","\\r").Replace("\n","\\n");
+        }
+        static string UnescapeJson(string value) {
+            var sb=new StringBuilder();
+            for(int i=0;i<value.Length;i++) {
+                char c=value[i];
+                if(c!='\\' || i+1>=value.Length) { sb.Append(c); continue; }
+                char n=value[++i];
+                if(n=='"'||n=='\\'||n=='/') sb.Append(n);
+                else if(n=='n') sb.Append('\n');
+                else if(n=='r') sb.Append('\r');
+                else if(n=='t') sb.Append('\t');
+                else if(n=='u' && i+4<value.Length) {
+                    try { sb.Append((char)Convert.ToInt32(value.Substring(i+1,4),16)); i+=4; } catch { sb.Append(n); }
+                } else sb.Append(n);
+            }
+            return sb.ToString();
+        }
+        static string JsonField(string json,string name) {
+            var m=Regex.Match(json,"\""+Regex.Escape(name)+"\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+            return m.Success?UnescapeJson(m.Groups[1].Value):null;
+        }
+        static long ReadProcessStartTicks(int pid) {
+            if(pid<=0) return 0;
+            try { using(var p=Process.GetProcessById(pid)) return p.StartTime.ToUniversalTime().Ticks; }
+            catch { return 0; }
+        }
+        static string FileSha256(string file) {
+            using(var sha=SHA256.Create()) using(var stream=File.OpenRead(file))
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant();
+        }
+        public Watcher(string[] args) {
+            string manifestFile=Arg(args,"-Manifest");
+            if(string.IsNullOrEmpty(manifestFile)) throw new Exception("Missing manifest.");
+            string manifestText=File.ReadAllText(Path.GetFullPath(manifestFile),Encoding.UTF8);
+            var versionMatch=Regex.Match(manifestText,"\"version\"\\s*:\\s*(\\d+)");
+            manifestVersion=versionMatch.Success?Int32.Parse(versionMatch.Groups[1].Value):0;
+            if(manifestVersion!=1 && manifestVersion!=2) throw new Exception("Unsupported runtime bundle.");
+            sourceExe=JsonField(manifestText,"sourceExecutable");
+            payload=JsonField(manifestText,"payload");
+            payloadSha=JsonField(manifestText,"payloadSha256");
+            marker=JsonField(manifestText,"successMarker");
+            catalog=JsonField(manifestText,"catalogFile");
+            catalogSha=JsonField(manifestText,"catalogSha256");
+            if(string.IsNullOrEmpty(sourceExe) || string.IsNullOrEmpty(payload) || string.IsNullOrEmpty(payloadSha) || !Regex.IsMatch(payloadSha,"^[a-f0-9]{64}$") ||
+                string.IsNullOrEmpty(marker) || !Regex.IsMatch(marker,"^CLAUDE_ZH_APPLIED_[a-f0-9]{32}$")) throw new Exception("Unsupported runtime bundle.");
+            if(!File.Exists(payload) || FileSha256(payload)!=payloadSha) throw new Exception("Runtime payload hash mismatch.");
+            if(manifestVersion==2 && (string.IsNullOrEmpty(catalog) || string.IsNullOrEmpty(catalogSha) || !Regex.IsMatch(catalogSha,"^[a-f0-9]{64}$") || !File.Exists(catalog) || FileSha256(catalog)!=catalogSha))
+                throw new Exception("Runtime catalog hash mismatch.");
+            buildDir=Arg(args,"-BuildDirectory");
+            if(string.IsNullOrEmpty(buildDir)) throw new Exception("Missing build directory.");
+            buildDir=Path.GetFullPath(buildDir);
+            Directory.CreateDirectory(buildDir);
+            reportFile=Path.Combine(buildDir,"result.json");
+            stopFile=Arg(args,"-StopFile");
+            stateFile=Arg(args,"-StateFile");
+            string host=Arg(args,"-HostProcessId");
+            if(!string.IsNullOrEmpty(host)) Int32.TryParse(host,out hostPid);
+            if(hostPid>0) {
+                hostStartTicks=ReadProcessStartTicks(hostPid);
+                if(hostStartTicks==0) throw new Exception("Host process not found.");
+            }
+            string skip=Arg(args,"-SkipClaudeStartedThrough");
+            if(!string.IsNullOrEmpty(skip)) Int64.TryParse(skip,out skipTicks);
+            string poll=Arg(args,"-PollMs");
+            if(!string.IsNullOrEmpty(poll)) { int parsed; if(Int32.TryParse(poll,out parsed) && parsed>=50 && parsed<=60000) pollMs=parsed; }
+            activateClaude=HasArg(args,"-ActivateClaude");
+            selfExe=System.Reflection.Assembly.GetExecutingAssembly().Location;
+            selfElevated=(ProcessElevated(Process.GetCurrentProcess().Id)==1);
+        }
+        bool OwnerAlive() {
+            if(hostPid<=0) return true;
+            return ReadProcessStartTicks(hostPid)==hostStartTicks;
+        }
+        bool StopRequested() { return !string.IsNullOrEmpty(stopFile) && File.Exists(stopFile); }
+        bool TargetAlive(int pid,long ticks) { return ReadProcessStartTicks(pid)==ticks; }
+        void WriteReport() {
+            try {
+                var sb=new StringBuilder();
+                sb.Append("{\"mode\":\"Watch\",\"startedAt\":\"").Append(startedAt.ToString("o")).Append("\"");
+                sb.Append(",\"finishedAt\":");
+                if(finished) sb.Append("\"").Append(DateTime.UtcNow.ToString("o")).Append("\""); else sb.Append("null");
+                sb.Append(",\"state\":");
+                if(lastState==null) sb.Append("null"); else sb.Append("\"").Append(EscapeJson(lastState)).Append("\"");
+                sb.Append(",\"scriptSubmitted\":").Append(lastScriptSubmitted?"true":"false");
+                sb.Append(",\"applicationPid\":").Append(lastPid);
+                sb.Append(",\"applicationStartTicks\":\"").Append(EscapeJson(lastTicks ?? "0")).Append("\"");
+                sb.Append(",\"skipClaudeStartedThrough\":\"").Append(skipTicks.ToString()).Append("\"");
+                sb.Append("}");
+                string tmp=reportFile+"."+Process.GetCurrentProcess().Id+".tmp";
+                File.WriteAllText(tmp,sb.ToString(),new UTF8Encoding(false));
+                if(File.Exists(reportFile)) File.Delete(reportFile);
+                File.Move(tmp,reportFile);
+            } catch { }
+        }
+        void EmitSimple(string state,int pid,string extra) {
+            lastState=state; lastScriptSubmitted=false;
+            if(pid>0) lastPid=pid;
+            string json="{\"state\":\""+EscapeJson(state)+"\",\"applicationPid\":"+pid+(string.IsNullOrEmpty(extra)?"":","+extra)+"}";
+            Console.WriteLine(json); Console.Out.Flush();
+            if(!string.IsNullOrEmpty(stateFile)) { try { File.AppendAllText(stateFile,json+"\n",new UTF8Encoding(false)); } catch { } }
+            WriteReport();
+        }
+        void EmitOutcome(AdapterOutcome outcome) {
+            lastState=outcome.state; lastScriptSubmitted=outcome.scriptSubmitted;
+            if(outcome.applicationPid>0) lastPid=outcome.applicationPid;
+            if(!string.IsNullOrEmpty(outcome.applicationStartTicks)) lastTicks=outcome.applicationStartTicks;
+            if(string.IsNullOrEmpty(outcome.rawJson)) outcome.rawJson=BuildSynthetic(outcome);
+            Console.WriteLine(outcome.rawJson); Console.Out.Flush();
+            if(!string.IsNullOrEmpty(stateFile)) { try { File.AppendAllText(stateFile,outcome.rawJson+"\n",new UTF8Encoding(false)); } catch { } }
+            WriteReport();
+        }
+        static string BuildSynthetic(AdapterOutcome o) {
+            return "{\"devToolsOpenMethod\":\"NotRequested\",\"state\":\""+EscapeJson(o.state)+"\",\"errorKind\":\""+EscapeJson(o.errorKind)+"\",\"scriptSubmitted\":"+(o.scriptSubmitted?"true":"false")+",\"applicationPid\":"+o.applicationPid+",\"applicationStartTicks\":\""+EscapeJson(o.applicationStartTicks ?? "0")+"\"}";
+        }
+        Dictionary<int,List<long>> VisibleWindowsByPid() {
+            var map=new Dictionary<int,List<long>>();
+            EnumWindows(delegate(IntPtr h,IntPtr unused) {
+                if(!IsWindowVisible(h)) return true;
+                if(ClassName(h)!="Chrome_WidgetWin_1") return true;
+                if(Regex.IsMatch(Title(h),@"^(?:DevTools|Developer Tools) - ",RegexOptions.IgnoreCase)) return true;
+                uint pid; GetWindowThreadProcessId(h,out pid);
+                int key=(int)pid; List<long> list;
+                if(!map.TryGetValue(key,out list)) { list=new List<long>(); map[key]=list; }
+                list.Add(h.ToInt64());
+                return true;
+            },IntPtr.Zero);
+            return map;
+        }
+        List<WatchCandidate> ScanCandidates(Dictionary<int,List<long>> windowsByPid) {
+            var list=new List<WatchCandidate>();
+            foreach(var p in Process.GetProcessesByName("Claude")) {
+                try {
+                    int pid=p.Id; List<long> windows;
+                    if(!windowsByPid.TryGetValue(pid,out windows) || windows.Count==0) continue;
+                    string image=ProcessImagePath(pid);
+                    if(string.IsNullOrEmpty(image) || !String.Equals(image,sourceExe,StringComparison.OrdinalIgnoreCase)) continue;
+                    long ticks=p.StartTime.ToUniversalTime().Ticks;
+                    long main=0;
+                    foreach(long w in windows) { if(GetWindow(new IntPtr(w),4)==IntPtr.Zero) { main=w; break; } }
+                    if(main==0) main=windows[0];
+                    var c=new WatchCandidate();
+                    c.pid=pid; c.ticks=ticks; c.main=main;
+                    c.elevated=(ProcessElevated(pid)==1);
+                    c.fresh=(ticks>=0 && ticks>(skipTicks+10000000L));
+                    c.windows=windows.ToArray();
+                    list.Add(c);
+                } catch { } finally { try { p.Dispose(); } catch { } }
+            }
+            return list;
+        }
+        string ClassifyWindow(WatchCandidate c,long window) {
+            try {
+                string args="--classify-window "+QuoteArg(sourceExe)+" "+c.pid+" "+c.ticks+" "+window+" "+c.main;
+                var psi=new ProcessStartInfo(selfExe,args);
+                psi.UseShellExecute=false; psi.CreateNoWindow=true; psi.RedirectStandardOutput=true; psi.RedirectStandardError=true;
+                using(var child=Process.Start(psi)) {
+                    string output="", error="";
+                    var tOut=new Thread(delegate() { try { output=child.StandardOutput.ReadToEnd(); } catch { } });
+                    var tErr=new Thread(delegate() { try { error=child.StandardError.ReadToEnd(); } catch { } });
+                    tOut.IsBackground=true; tErr.IsBackground=true; tOut.Start(); tErr.Start();
+                    if(!child.WaitForExit(2000)) { try { child.Kill(); } catch { } return null; }
+                    try { child.WaitForExit(); } catch { }
+                    try { tOut.Join(1000); tErr.Join(1000); } catch { }
+                    if(child.ExitCode!=0) return null;
+                    var m=Regex.Match(output,"\"kind\"\\s*:\\s*\"([^\"]+)\"");
+                    return m.Success?m.Groups[1].Value:null;
+                }
+            } catch { return null; }
+        }
+        AdapterOutcome RunAdapter(WatchCandidate c,long window,string kind) {
+            var args=new StringBuilder();
+            args.Append(QuoteArg(sourceExe)).Append(' ').Append(QuoteArg(payload)).Append(' ').Append(payloadSha).Append(' ').Append(marker).Append(" 15000");
+            if(manifestVersion==2) args.Append(' ').Append(QuoteArg(catalog)).Append(' ').Append(catalogSha);
+            args.Append(" --watch-target ").Append(c.pid).Append(' ').Append(c.ticks);
+            args.Append(" --watch-window ").Append(window).Append(' ').Append(kind);
+            if(activateClaude) args.Append(" --activate-claude");
+            var psi=new ProcessStartInfo(selfExe,args.ToString());
+            psi.UseShellExecute=false; psi.CreateNoWindow=true; psi.RedirectStandardOutput=true; psi.RedirectStandardError=true;
+            Process child=Process.Start(psi);
+            string stdout="", stderr="";
+            var tOut=new Thread(delegate() { try { stdout=child.StandardOutput.ReadToEnd(); } catch { } });
+            var tErr=new Thread(delegate() { try { stderr=child.StandardError.ReadToEnd(); } catch { } });
+            tOut.IsBackground=true; tErr.IsBackground=true; tOut.Start(); tErr.Start();
+            var clock=Stopwatch.StartNew();
+            string cancelled=null;
+            try {
+                while(!child.WaitForExit(250)) {
+                    if(StopRequested() || !OwnerAlive()) { cancelled="OwnerChanged"; break; }
+                    if(!TargetAlive(c.pid,c.ticks)) { cancelled="ApplicationExited"; break; }
+                    if(clock.ElapsedMilliseconds>=90000) { cancelled="AdapterTimeout"; break; }
+                }
+                if(cancelled!=null) { try { child.Kill(); } catch { } try { child.WaitForExit(5000); } catch { } }
+                else { try { child.WaitForExit(); } catch { } }
+            } finally { try { child.Dispose(); } catch { } }
+            try { tOut.Join(2000); tErr.Join(2000); } catch { }
+            bool submitted=stderr.IndexOf("CLAUDE_ZH_SUBMITTING",StringComparison.Ordinal)>=0;
+            if(cancelled!=null) {
+                var o=new AdapterOutcome();
+                o.state=cancelled; o.errorKind=cancelled; o.scriptSubmitted=submitted; o.applicationPid=c.pid; o.applicationStartTicks=c.ticks.ToString();
+                return o;
+            }
+            string raw=null;
+            string[] lines=stdout.Split('\n');
+            for(int i=lines.Length-1;i>=0;i--) { string line=lines[i].Trim(); if(line.StartsWith("{") && line.EndsWith("}")) { raw=line; break; } }
+            if(string.IsNullOrEmpty(raw)) {
+                var o=new AdapterOutcome(); o.state="AdapterError"; o.errorKind=String.IsNullOrWhiteSpace(stdout)?"EmptyAdapterOutput":"InvalidAdapterOutput"; o.scriptSubmitted=submitted; o.applicationPid=c.pid; o.applicationStartTicks=c.ticks.ToString(); return o;
+            }
+            string state=JsonField(raw,"state");
+            if(string.IsNullOrEmpty(state)) {
+                var o=new AdapterOutcome(); o.state="AdapterError"; o.errorKind="InvalidAdapterOutput"; o.scriptSubmitted=submitted; o.applicationPid=c.pid; o.applicationStartTicks=c.ticks.ToString(); return o;
+            }
+            var outcome=new AdapterOutcome();
+            outcome.rawJson=raw; outcome.state=state;
+            outcome.scriptSubmitted=submitted || Regex.IsMatch(raw,"\"scriptSubmitted\"\\s*:\\s*true");
+            outcome.applicationPid=c.pid; outcome.applicationStartTicks=c.ticks.ToString();
+            foreach(Match m in Regex.Matches(raw,"\"applicationPid\"\\s*:\\s*(\\d+)")) { int parsed; if(Int32.TryParse(m.Groups[1].Value,out parsed)) outcome.applicationPid=parsed; }
+            var ticksMatch=Regex.Match(raw,"\"applicationStartTicks\"\\s*:\\s*\"([^\"]*)\"");
+            if(ticksMatch.Success) outcome.applicationStartTicks=ticksMatch.Groups[1].Value;
+            return outcome;
+        }
+        int Loop() {
+            while(!StopRequested() && OwnerAlive()) {
+                var candidates=ScanCandidates(VisibleWindowsByPid());
+                if(candidates.Count==1) {
+                    var c=candidates[0];
+                    string processKey=c.pid+":"+c.ticks;
+                    bool baseline=!c.fresh && observedProcess!=processKey;
+                    observedProcess=processKey;
+                    var present=new HashSet<string>();
+                    bool elevationPending=false;
+                    foreach(long window in c.windows) {
+                        string key=c.pid+":"+c.ticks+":"+window;
+                        present.Add(key);
+                        if(baseline) { seen.Add(key); continue; }
+                        if(seen.Contains(key)) continue;
+                        DateTime at;
+                        if(appliedAt.TryGetValue(key,out at) && (DateTime.UtcNow-at).TotalMilliseconds<60000) continue;
+                        int fails;
+                        if(failedAt.TryGetValue(processKey,out fails) && fails>=3) {
+                            if(!suspended) {
+                                suspended=true;
+                                EmitSimple("InjectionSuspended",c.pid,"\"reason\":\"repeated failures\",\"attempt\":"+fails);
+                            }
+                            break;
+                        }
+                        if(!TargetAlive(c.pid,c.ticks)) break;
+                        if(c.elevated && !selfElevated) { elevationPending=true; break; }
+                        DateTime unknownSince;
+                        if(unknownAt.TryGetValue(key,out unknownSince) && (DateTime.UtcNow-unknownSince).TotalMilliseconds<3000) continue;
+                        string kind=ClassifyWindow(c,window);
+                        if(kind==null) { unknownAt[key]=DateTime.UtcNow; continue; }
+                        unknownAt.Remove(key);
+                        if(!c.fresh && kind=="main") { seen.Add(key); continue; }
+                        if(!MaySchedule(window,c.pid,kind,activateClaude)) continue;
+                        if(StopRequested() || !OwnerAlive()) break;
+                        EmitSimple("LoadingLanguage",c.pid,"\"windowKind\":\""+EscapeJson(kind)+"\"");
+                        var outcome=RunAdapter(c,window,kind);
+                        if(outcome.state=="AdapterTimeout" && !outcome.scriptSubmitted && timedOut.Add(key)) { EmitOutcome(outcome); continue; }
+                        if(!FailureStates.Contains(outcome.state) || outcome.scriptSubmitted) {
+                            seen.Add(key);
+                            if(outcome.state=="Applied") { appliedAt[key]=DateTime.UtcNow; failedAt.Remove(processKey); }
+                            EmitOutcome(outcome);
+                        } else {
+                            int count=fails+1;
+                            failedAt[processKey]=count;
+                            EmitSimple("WaitingForClaude",c.pid,"\"attempt\":"+count);
+                        }
+                    }
+                    if(elevationPending) {
+                        if(!elevationReported) {
+                            elevationReported=true;
+                            EmitSimple("ElevationRequired",c.pid,"\"applicationStartTicks\":\""+c.ticks+"\"");
+                        }
+                        break;
+                    }
+                    seen.IntersectWith(present); timedOut.IntersectWith(present);
+                    DateTime now=DateTime.UtcNow;
+                    foreach(var k in new List<string>(appliedAt.Keys)) {
+                        if(!present.Contains(k) || (now-appliedAt[k]).TotalMilliseconds>=60000) appliedAt.Remove(k);
+                    }
+                    foreach(var k in new List<string>(unknownAt.Keys)) {
+                        if(!present.Contains(k) || (now-unknownAt[k]).TotalMilliseconds>=3000) unknownAt.Remove(k);
+                    }
+                    foreach(var k in new List<string>(failedAt.Keys)) {
+                        if(k!=processKey) failedAt.Remove(k);
+                    }
+                }
+                if(suspended) break;
+                Thread.Sleep(pollMs);
+            }
+            finished=true; WriteReport();
+            return 0;
+        }
+        public int Run() {
+            string sid="unknown";
+            try { using(var identity=WindowsIdentity.GetCurrent()) { if(identity.User!=null) sid=identity.User.Value; } } catch { }
+            string hashInput=sid+"|"+sourceExe.ToLowerInvariant();
+            string hex;
+            using(var sha=SHA256.Create()) hex=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(hashInput))).Replace("-","");
+            Mutex mutex=null; bool owned=false;
+            try {
+                mutex=new Mutex(false,@"Local\Claude3pZhRuntime-"+hex);
+                var deadline=DateTime.UtcNow.AddSeconds(6);
+                do {
+                    try { owned=mutex.WaitOne(100); } catch(AbandonedMutexException) { owned=true; }
+                } while(!owned && hostPid>0 && OwnerAlive() && DateTime.UtcNow<deadline);
+                if(!owned) { Console.Error.WriteLine("A runtime localization watcher already owns this application."); return 1; }
+                return Loop();
+            } finally {
+                if(owned) { try { mutex.ReleaseMutex(); } catch { } }
+                if(mutex!=null) mutex.Dispose();
+            }
+        }
+    }
     static int checks;
     static void Require(bool condition) { checks++; if(!condition)throw new Exception("SelfTestFailed"); }
     static void SelfTest(int expectedParent=0) {
@@ -1087,6 +1470,10 @@ public static class RuntimeConsoleBridge {
     }
     [STAThread] public static int Main(string[] args) {
         try {
+            if(args.Length>0 && args[0]=="-Watch") {
+                try { return new Watcher(args).Run(); }
+                catch(Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+            }
             if((args.Length==1 || args.Length==2) && args[0]=="--self-test") { SelfTest(args.Length==2?Int32.Parse(args[1]):0); Console.WriteLine("{\"state\":\"SelfTestPassed\",\"cases\":"+checks+",\"uiActions\":0}"); return 0; }
             if(args.Length==6 && args[0]=="--classify-window") {
                 using(var target=Process.GetProcessById(Int32.Parse(args[2]))) {
