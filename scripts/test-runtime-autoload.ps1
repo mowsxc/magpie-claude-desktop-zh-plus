@@ -70,7 +70,7 @@ $hostStartTicks=0
 if ($HostProcessId) { $hostStartTicks=(Get-Process -Id $HostProcessId -ErrorAction Stop).StartTime.ToUniversalTime().Ticks }
 function Test-Owner {
   if ($HostProcessId) {
-    try { if ((Get-Process -Id $HostProcessId -ErrorAction Stop).StartTime.ToUniversalTime().Ticks -ne $hostStartTicks) { return $false } } catch { return $false }
+    try { if ([Diagnostics.Process]::GetProcessById($HostProcessId).StartTime.ToUniversalTime().Ticks -ne $hostStartTicks) { return $false } } catch { return $false }
   }
   if (!$ParentProcessId) { return $true }
   try {
@@ -78,7 +78,7 @@ function Test-Owner {
       $hash=if (Test-Path -LiteralPath $PreferenceFile) { Get-RuntimeHash $PreferenceFile } else { 'missing' }
       if ($hash -ne $PreferenceHash) { return $false }
     }
-    $parent=Get-Process -Id $ParentProcessId -ErrorAction Stop
+    $parent=[Diagnostics.Process]::GetProcessById($ParentProcessId)
     return $parent.StartTime.ToUniversalTime().Ticks -eq $parentStartedTicks -and [string]::Equals([IO.Path]::GetFullPath($parent.Path),[IO.Path]::GetFullPath($ParentExecutable),[StringComparison]::OrdinalIgnoreCase) -and (Get-RuntimeHash $RegistryFile) -eq $RegistrySha256
   } catch { return $false }
 }
@@ -150,7 +150,7 @@ try {
     }
   }
   function Test-WatchTarget([int]$watchPid,[long]$watchStart) {
-    try { return (Get-Process -Id $watchPid -ErrorAction Stop).StartTime.ToUniversalTime().Ticks -eq $watchStart }
+    try { return [Diagnostics.Process]::GetProcessById($watchPid).StartTime.ToUniversalTime().Ticks -eq $watchStart }
     catch { return $false }
   }
   function Invoke-NativeAdapter([string]$exe,[string[]]$arguments,[int]$timeoutMs,[int]$watchPid=0,[long]$watchStart=0) {
@@ -319,6 +319,7 @@ try {
     $timedOut=[Collections.Generic.HashSet[string]]::new()
     $appliedAt=@{}
     $failedAt=@{}
+    $unknownAt=@{}
     $observedProcess=$null
     [void][Reflection.Assembly]::LoadFrom($native)
     $selfElevated=([RuntimeConsoleBridge]::ProcessElevated($PID) -eq 1)
@@ -376,9 +377,12 @@ try {
           }
           if (!(Test-WatchTarget $candidate.pid $candidate.ticks)) { break }
           if ($candidate.elevated -and -not $selfElevated) { $elevationPending=$true; break }
+          if ($unknownAt.ContainsKey($key) -and ((Get-Date)-$unknownAt[$key]).TotalMilliseconds -lt 3000) { continue }
           $kind=Get-WatchWindowKind $window $candidate
+          if (!$kind) { $unknownAt[$key]=Get-Date; continue }
+          $unknownAt.Remove($key)
           if (!$candidate.fresh -and $kind -eq 'main') { [void]$seen.Add($key); continue }
-          if (!$kind -or ![RuntimeConsoleBridge]::MaySchedule($window,$candidate.pid,$kind,[bool]$ActivateClaude)) { continue }
+          if (![RuntimeConsoleBridge]::MaySchedule($window,$candidate.pid,$kind,[bool]$ActivateClaude)) { continue }
           if ((Test-Path -LiteralPath $report.stopFile) -or !(Test-Owner)) { break }
           Write-State @{state='LoadingLanguage';applicationPid=$candidate.pid;windowKind=$kind}
           $result=Invoke-Adapter $candidate.pid $candidate.ticks $window $kind
@@ -414,12 +418,15 @@ try {
         foreach ($k in @($appliedAt.Keys)) {
           if (!$present.Contains($k) -or ((Get-Date)-$appliedAt[$k]).TotalMilliseconds -ge 60000) { $appliedAt.Remove($k) }
         }
+        foreach ($k in @($unknownAt.Keys)) {
+          if (!$present.Contains($k) -or ((Get-Date)-$unknownAt[$k]).TotalMilliseconds -ge 3000) { $unknownAt.Remove($k) }
+        }
         # 只保留当前仍存活进程会话的失败计数，避免长期运行内存增长。
         foreach ($k in @($failedAt.Keys)) {
           if ($k -ne $processKey) { $failedAt.Remove($k) }
         }
       }
-      Start-Sleep -Milliseconds 500
+      if ($candidates.Count -eq 0) { Start-Sleep -Milliseconds 1500 } else { Start-Sleep -Milliseconds 500 }
     }
   }
   $report.finishedAt=(Get-Date).ToString('o')

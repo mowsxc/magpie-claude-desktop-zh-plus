@@ -90,7 +90,7 @@ public static class RuntimeConsoleBridge {
     public static long[] WindowHandles(int pid) {
         var result=new List<long>();
         EnumWindows(delegate(IntPtr h,IntPtr unused) {
-            if(Pid(h)==pid && ClassName(h)=="Chrome_WidgetWin_1" &&
+            if(Pid(h)==pid && IsWindowVisible(h) && ClassName(h)=="Chrome_WidgetWin_1" &&
                 !Regex.IsMatch(Title(h),@"^(?:DevTools|Developer Tools) - ",RegexOptions.IgnoreCase)) result.Add(h.ToInt64());
             return true;
         },IntPtr.Zero);
