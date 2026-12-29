@@ -68,6 +68,9 @@ public static class RuntimeConsoleBridge {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle, out uint process);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr handle);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr handle);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint attach, uint attachTo, bool doAttach);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern uint SendInput(uint count, INPUT[] input, int size);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr handle, uint message, IntPtr w, IntPtr l);
@@ -362,10 +365,27 @@ public static class RuntimeConsoleBridge {
         } while(clock.ElapsedMilliseconds<1000);
         return false;
     }
+    static void RequestCatalogForeground(IntPtr handle) {
+        if(handle==IntPtr.Zero || GetForegroundWindow()==handle)return;
+        try {
+            IntPtr foreground=GetForegroundWindow();
+            uint ignoredPid; uint foregroundThread=foreground==IntPtr.Zero?0:GetWindowThreadProcessId(foreground,out ignoredPid);
+            uint selfThread=GetCurrentThreadId();
+            bool attached=false;
+            if(foregroundThread!=0 && foregroundThread!=selfThread) attached=AttachThreadInput(selfThread,foregroundThread,true);
+            try { SetForegroundWindow(handle); BringWindowToTop(handle); }
+            finally { if(attached)AttachThreadInput(selfThread,foregroundThread,false); }
+        } catch { }
+    }
+    // 启动风暴里其他应用可能抢到前台。只要确认是本次新产生、属于 Claude 的
+    // 唯一 #32770 文件框，就可以在非前台状态下用 ValuePattern 填路径并点打开。
+    public static bool MayUseCatalogBackground(bool identityOk,bool visible,bool enabled,int candidates) {
+        return identityOk && visible && enabled && candidates==1;
+    }
     static string SelectCatalog(Process process,string exe,long started,string catalog,HashSet<DialogKey> prior) {
         catalogDialogState="Waiting";
         var clock=Stopwatch.StartNew();
-        while(clock.ElapsedMilliseconds<15000) {
+        while(clock.ElapsedMilliseconds<25000) {
             if(!Identity(process,exe,started))return "ApplicationExited";
             IntPtr foreground=GetForegroundWindow();
             pickerForegroundPid=(int)Pid(foreground); pickerOwnerPid=(int)Pid(GetWindow(foreground,4));
@@ -376,29 +396,34 @@ public static class RuntimeConsoleBridge {
             if(!NewCatalogDialog(foreground,prior))return "ExistingFileDialog";
             int observedBits;
             long observedStart;
+            bool observedVerified=false;
             if(DialogIdentity(foreground,process,exe,started,out observedBits,out observedStart,pickerForegroundPid)) {
                 pickerForegroundKind=pickerForegroundPid==process.Id?"OriginalClaude":"OriginalClaudeChild";
+                observedVerified=true;
             } else if(MayWaitForDialogVisibility(observedBits,GetForegroundWindow()==foreground,prior.Contains(KeyOf(foreground)),0)) {
                 // A cold-start picker can own the foreground before its window
                 // is reported visible. Wait on this exact HWND, PID and start
                 // time. Keep the full identity test before touching controls.
                 catalogDialogState="WaitingForVisibility";
                 var visibilityClock=Stopwatch.StartNew();
+                bool visibilityAborted=false;
                 while(MayWaitForDialogVisibility(observedBits,GetForegroundWindow()==foreground,false,visibilityClock.ElapsedMilliseconds)
                       && clock.ElapsedMilliseconds<15000) {
                     pickerVisibilityWaits++;
                     Thread.Sleep(100);
-                    if(GetForegroundWindow()!=foreground)return "FocusChanged";
+                    if(GetForegroundWindow()!=foreground) { visibilityAborted=true; break; }
                     if(visibilityClock.ElapsedMilliseconds>=DialogVisibilityWaitMs || clock.ElapsedMilliseconds>=15000)
                         return "CatalogDialogNotVisible";
                     long sampledStart;
                     if(DialogIdentity(foreground,process,exe,started,out observedBits,out sampledStart,pickerForegroundPid,observedStart)) {
                         catalogDialogState="WaitingForControls";
                         pickerForegroundKind=pickerForegroundPid==process.Id?"OriginalClaude":"OriginalClaudeChild";
+                        observedVerified=true; observedStart=sampledStart;
                         break;
                     }
                 }
-                if(GetForegroundWindow()!=foreground)return "FocusChanged";
+                if(visibilityAborted) { Thread.Sleep(100); continue; }
+                if(GetForegroundWindow()!=foreground) { Thread.Sleep(100); continue; }
                 if(observedBits==DialogIdentityWithoutVisibility)return "CatalogDialogNotVisible";
                 if(catalogDialogState!="WaitingForControls")return "CatalogDialogIdentityChanged";
             } else if(pickerForegroundPid!=process.Id) {
@@ -406,6 +431,7 @@ public static class RuntimeConsoleBridge {
                 // queryable just after foreground activation. No input is sent
                 // during this bounded wait; every identity condition must pass.
                 if(pickerOwnerPid==process.Id && pickerWindowClass=="#32770" && clock.ElapsedMilliseconds<2000) { Thread.Sleep(100); continue; }
+                // 启动阶段其他应用可能抢到前台；不再直接判失败，继续按窗口归属查找新文件框。
                 try {
                     var active=Process.GetProcessById(pickerForegroundPid);
                     string activePath=Path.GetFullPath(active.MainModule.FileName);
@@ -413,16 +439,16 @@ public static class RuntimeConsoleBridge {
                     if(String.Equals(activePath,Path.Combine(windows,"explorer.exe"),StringComparison.OrdinalIgnoreCase))pickerForegroundKind="WindowsExplorer";
                     if(String.Equals(activePath,Path.Combine(windows,"System32","ApplicationFrameHost.exe"),StringComparison.OrdinalIgnoreCase))pickerForegroundKind="WindowsApplicationFrameHost";
                 } catch { pickerForegroundKind="UnreadableApplication"; }
-                return "FocusChanged";
             }
             var dialogs=FileDialogs(process,exe,started).FindAll(h=>NewCatalogDialog(h,prior));
             if(dialogs.Count>1)return "AmbiguousCatalogDialog";
             if(dialogs.Count==0) { Thread.Sleep(100); continue; }
             IntPtr handle=dialogs[0];
-            if(handle!=foreground || GetForegroundWindow()!=handle) { Thread.Sleep(100); continue; }
             int dialogPid=(int)Pid(handle);
-            long dialogStart=Process.GetProcessById(dialogPid).StartTime.ToUniversalTime().Ticks;
-            if(observedStart!=0 && (dialogPid!=pickerForegroundPid || dialogStart!=observedStart))return "CatalogDialogIdentityChanged";
+            long dialogStart;
+            try { dialogStart=Process.GetProcessById(dialogPid).StartTime.ToUniversalTime().Ticks; }
+            catch { Thread.Sleep(100); continue; }
+            if(foreground==handle && observedVerified && (dialogPid!=pickerForegroundPid || dialogStart!=observedStart))return "CatalogDialogIdentityChanged";
             var root=AutomationElement.FromHandle(handle);
             AutomationElement filename=null,open=null;
             IntPtr nativeOpen=GetDlgItem(handle,1);
@@ -443,25 +469,49 @@ public static class RuntimeConsoleBridge {
             object valueObject,invokeObject=null;
             if(!filename.TryGetCurrentPattern(ValuePattern.Pattern,out valueObject) || ((ValuePattern)valueObject).Current.IsReadOnly)return "CatalogFileNameNotEditable";
             if(nativeOpen==IntPtr.Zero && !open.TryGetCurrentPattern(InvokePattern.Pattern,out invokeObject))return "CatalogOpenNotInvokable";
-            if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerBeforeFill"))return "FocusChanged";
-            filename.SetFocus();
-            if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerFileNameFocus") || !Same(filename,AutomationElement.FocusedElement))return "CatalogFileNameFocusNotVerified";
             var value=(ValuePattern)valueObject;
-            value.SetValue(catalog);
-            if(value.Current.Value!=catalog)return "CatalogFileNameNotVerified";
-            if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerBeforeOpen") || !Same(filename,AutomationElement.FocusedElement))return "FocusChanged";
+            bool foregroundMode=CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerBeforeFill");
+            if(!foregroundMode && GetForegroundWindow()!=handle) {
+                RequestCatalogForeground(handle);
+                var activateClock=Stopwatch.StartNew();
+                while(GetForegroundWindow()!=handle && activateClock.ElapsedMilliseconds<500) Thread.Sleep(50);
+                foregroundMode=CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerBeforeFill");
+            }
+            if(foregroundMode) {
+                filename.SetFocus();
+                if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerFileNameFocus") || !Same(filename,AutomationElement.FocusedElement)) foregroundMode=false;
+            }
+            if(foregroundMode) {
+                value.SetValue(catalog);
+                if(value.Current.Value!=catalog)return "CatalogFileNameNotVerified";
+                if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerBeforeOpen") || !Same(filename,AutomationElement.FocusedElement)) foregroundMode=false;
+            }
+            if(!foregroundMode) {
+                // 其他应用占着前台时，不依赖焦点：确认仍是本次唯一新文件框，
+                // 用 ValuePattern 写入路径，再向已验证的“打开”按钮投递点击。
+                int backgroundCandidates=FileDialogs(process,exe,started).FindAll(h=>NewCatalogDialog(h,prior)).Count;
+                bool backgroundIdentity=DialogIdentity(handle,process,exe,started,dialogPid,dialogStart);
+                if(!backgroundIdentity)return "CatalogDialogIdentityChanged";
+                if(!MayUseCatalogBackground(backgroundIdentity,IsWindowVisible(handle),IsWindowEnabled(handle),backgroundCandidates)) { Thread.Sleep(100); continue; }
+                catalogDialogState="BackgroundFill";
+                try {
+                    if(value.Current.IsReadOnly)return "CatalogFileNameNotEditable";
+                    value.SetValue(catalog);
+                    if(value.Current.Value!=catalog)return "CatalogFileNameNotVerified";
+                } catch(ElementNotAvailableException) { return "CatalogDialogIdentityChanged"; }
+                if(!DialogIdentity(handle,process,exe,started,dialogPid,dialogStart))return "CatalogDialogIdentityChanged";
+            }
             catalogDialogState="OpenRequested";
             if(nativeOpen!=IntPtr.Zero) {
                 if(!NativeOpenButton(handle,nativeOpen,dialogPid))return "CatalogOpenIdentityChanged";
-                if(!CatalogForeground(process,exe,started,handle,dialogPid,dialogStart,"PickerNativeOpen"))return "FocusChanged";
                 if(!PostMessage(nativeOpen,0x00F5,IntPtr.Zero,IntPtr.Zero))return "CatalogOpenNotDelivered";
-                catalogDialogState="SelectedNative";
+                catalogDialogState=foregroundMode?"SelectedNative":"SelectedNativeBackground";
                 return null;
             }
             // Invoking Open can destroy its own UIA element before Invoke
             // returns. The fresh console acknowledgement decides success;
             // never repeat the file selection after an uncertain outcome.
-            try { ((InvokePattern)invokeObject).Invoke(); catalogDialogState="Selected"; }
+            try { ((InvokePattern)invokeObject).Invoke(); catalogDialogState=foregroundMode?"Selected":"SelectedBackground"; }
             catch(ElementNotAvailableException) { catalogDialogState="OpenOutcomePending"; }
             return null;
         }
@@ -928,6 +978,12 @@ public static class RuntimeConsoleBridge {
         Require(!DevToolsTarget("Developer Tools - https://example.test/",5,5));
         Require(!DevToolsTarget("Developer Tools - app://localhost/epitaxy",6,5));
         Require(!DevToolsTarget("Claude - Developer Tools - app://localhost/epitaxy",5,5));
+        Require(MayUseCatalogBackground(true,true,true,1));
+        Require(!MayUseCatalogBackground(false,true,true,1));
+        Require(!MayUseCatalogBackground(true,false,true,1));
+        Require(!MayUseCatalogBackground(true,true,false,1));
+        Require(!MayUseCatalogBackground(true,true,true,0));
+        Require(!MayUseCatalogBackground(true,true,true,2));
         Require(MayWrite(true,true,true,"Console prompt",""));
         Require(MayWrite(true,true,true,"控制台提示符",""));
         Require(!MayWrite(true,false,true,"Console prompt",""));
