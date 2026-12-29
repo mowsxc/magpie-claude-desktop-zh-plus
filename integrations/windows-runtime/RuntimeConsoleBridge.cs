@@ -79,6 +79,7 @@ public static class RuntimeConsoleBridge {
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,EntryPoint="Process32FirstW")] static extern bool Process32First(IntPtr snapshot,ref PROCESSENTRY32 process);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,EntryPoint="Process32NextW")] static extern bool Process32Next(IntPtr snapshot,ref PROCESSENTRY32 process);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref int size);
     [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
@@ -1024,8 +1025,25 @@ public static class RuntimeConsoleBridge {
         }
         static long ReadProcessStartTicks(int pid) {
             if(pid<=0) return 0;
-            try { using(var p=Process.GetProcessById(pid)) return p.StartTime.ToUniversalTime().Ticks; }
-            catch { return 0; }
+            IntPtr process=OpenProcess(0x1000,false,pid);
+            if(process==IntPtr.Zero) return 0;
+            try {
+                long creation,exit,kernel,user;
+                if(!GetProcessTimes(process,out creation,out exit,out kernel,out user)) return 0;
+                return DateTime.FromFileTimeUtc(creation).Ticks;
+            } finally { CloseHandle(process); }
+        }
+        static List<int> ClaudeProcessIds() {
+            var ids=new List<int>();
+            IntPtr snapshot=CreateToolhelp32Snapshot(2,0);
+            if(snapshot==new IntPtr(-1)) return ids;
+            try {
+                var entry=new PROCESSENTRY32(); entry.size=(uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+                if(Process32First(snapshot,ref entry)) do {
+                    if(String.Equals(entry.exe,"Claude.exe",StringComparison.OrdinalIgnoreCase)) ids.Add((int)entry.pid);
+                } while(Process32Next(snapshot,ref entry));
+            } finally { CloseHandle(snapshot); }
+            return ids;
         }
         static string FileSha256(string file) {
             using(var sha=SHA256.Create()) using(var stream=File.OpenRead(file))
@@ -1131,13 +1149,14 @@ public static class RuntimeConsoleBridge {
         }
         List<WatchCandidate> ScanCandidates(Dictionary<int,List<long>> windowsByPid) {
             var list=new List<WatchCandidate>();
-            foreach(var p in Process.GetProcessesByName("Claude")) {
+            foreach(int pid in ClaudeProcessIds()) {
                 try {
-                    int pid=p.Id; List<long> windows;
+                    List<long> windows;
                     if(!windowsByPid.TryGetValue(pid,out windows) || windows.Count==0) continue;
                     string image=ProcessImagePath(pid);
                     if(string.IsNullOrEmpty(image) || !String.Equals(image,sourceExe,StringComparison.OrdinalIgnoreCase)) continue;
-                    long ticks=p.StartTime.ToUniversalTime().Ticks;
+                    long ticks=ReadProcessStartTicks(pid);
+                    if(ticks==0) continue;
                     long main=0;
                     foreach(long w in windows) { if(GetWindow(new IntPtr(w),4)==IntPtr.Zero) { main=w; break; } }
                     if(main==0) main=windows[0];
@@ -1147,7 +1166,7 @@ public static class RuntimeConsoleBridge {
                     c.fresh=(ticks>=0 && ticks>(skipTicks+10000000L));
                     c.windows=windows.ToArray();
                     list.Add(c);
-                } catch { } finally { try { p.Dispose(); } catch { } }
+                } catch { }
             }
             return list;
         }
