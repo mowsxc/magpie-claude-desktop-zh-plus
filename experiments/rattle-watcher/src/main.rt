@@ -1,0 +1,201 @@
+// Experimental Rattle (Rust dialect) port of the watcher decision core.
+// Mirrors the C# Watcher loop rules: fresh/skip, seen, applied cooldown,
+// failed threshold, unknown-window cooldown, and elevation handoff.
+// NOT compiled or proved on this machine (Rattle targets x86-64 Linux).
+#![dialect(Rust)]
+
+use std::collections::{HashMap, HashSet};
+
+const APPLIED_TTL_MS: u64 = 60_000;
+const UNKNOWN_COOLDOWN_MS: u64 = 3_000;
+const FAIL_LIMIT: u32 = 3;
+const FRESH_MARGIN_TICKS: i64 = 10_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Decision {
+    Skip,
+    Inject(u64),
+    Elevate,
+    Suspend,
+}
+
+#[derive(Clone, Debug)]
+struct Candidate {
+    pid: u32,
+    ticks: i64,
+    main: u64,
+    windows: Vec<u64>,
+    elevated: bool,
+    fresh: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowKind {
+    Main,
+    Setup,
+    Unknown,
+}
+
+struct Watcher {
+    skip_ticks: i64,
+    seen: HashSet<String>,
+    applied_at: HashMap<String, u64>,
+    failed_at: HashMap<String, u32>,
+    unknown_at: HashMap<String, u64>,
+    observed_process: Option<String>,
+}
+
+impl Watcher {
+    fn new(skip_ticks: i64) -> Watcher {
+        Watcher {
+            skip_ticks,
+            seen: HashSet::new(),
+            applied_at: HashMap::new(),
+            failed_at: HashMap::new(),
+            unknown_at: HashMap::new(),
+            observed_process: None,
+        }
+    }
+
+    fn candidate_windows(c: &Candidate) -> Vec<u64> {
+        let mut out = Vec::new();
+        for w in &c.windows {
+            out.push(*w);
+        }
+        out
+    }
+
+    fn key(c: &Candidate, window: u64) -> String {
+        format!("{}:{}:{}", c.pid, c.ticks, window)
+    }
+
+    fn process_key(c: &Candidate) -> String {
+        format!("{}:{}", c.pid, c.ticks)
+    }
+
+    fn is_fresh(c: &Candidate, skip_ticks: i64) -> bool {
+        c.ticks > skip_ticks + FRESH_MARGIN_TICKS
+    }
+
+    // One poll over a single candidate, given classifications supplied by the
+    // platform layer (Windows Win32/UIA in the real implementation).
+    fn poll(
+        &mut self,
+        c: &Candidate,
+        now_ms: u64,
+        self_elevated: bool,
+        classify: &dyn Fn(u64) -> WindowKind,
+        may_schedule: &dyn Fn(u64, WindowKind) -> bool,
+    ) -> Decision {
+        if !Self::is_fresh(c, self.skip_ticks) {
+            let process_key = Self::process_key(c);
+            if self.observed_process.as_deref() != Some(process_key.as_str()) {
+                self.observed_process = Some(process_key);
+                for w in Self::candidate_windows(c) {
+                    self.seen.insert(Self::key(c, w));
+                }
+                return Decision::Skip;
+            }
+        } else {
+            self.observed_process = Some(Self::process_key(c));
+        }
+
+        let windows = Self::candidate_windows(c);
+        let mut present: HashSet<String> = HashSet::new();
+
+        for w in &windows {
+            let window = *w;
+            let key = Self::key(c, window);
+            present.insert(key.clone());
+
+            if self.seen.contains(&key) {
+                continue;
+            }
+            if let Some(at) = self.applied_at.get(&key) {
+                if now_ms.saturating_sub(*at) < APPLIED_TTL_MS {
+                    continue;
+                }
+            }
+            let process_key = Self::process_key(c);
+            let fails = *self.failed_at.get(&process_key).unwrap_or(&0);
+            if fails >= FAIL_LIMIT {
+                return Decision::Suspend;
+            }
+            if c.elevated && !self_elevated {
+                return Decision::Elevate;
+            }
+            if let Some(unknown_since) = self.unknown_at.get(&key) {
+                if now_ms.saturating_sub(*unknown_since) < UNKNOWN_COOLDOWN_MS {
+                    continue;
+                }
+            }
+            let kind = classify(window);
+            if kind == WindowKind::Unknown {
+                self.unknown_at.insert(key.clone(), now_ms);
+                continue;
+            }
+            self.unknown_at.remove(&key);
+            if !c.fresh && kind == WindowKind::Main {
+                self.seen.insert(key.clone());
+                continue;
+            }
+            if !may_schedule(window, kind) {
+                continue;
+            }
+            return Decision::Inject(window);
+        }
+
+        let mut keep_seen = HashSet::new();
+        for k in &present {
+            if self.seen.contains(k) {
+                keep_seen.insert(k.clone());
+            }
+        }
+        self.seen = keep_seen;
+        self.applied_at.retain(|k, at| present.contains(k) && now_ms.saturating_sub(*at) < APPLIED_TTL_MS);
+        self.unknown_at.retain(|k, at| present.contains(k) && now_ms.saturating_sub(*at) < UNKNOWN_COOLDOWN_MS);
+        let process_key = Self::process_key(c);
+        self.failed_at.retain(|k, _| k == &process_key);
+        Decision::Skip
+    }
+
+    fn record_inject_result(&mut self, c: &Candidate, window: u64, state: &str, now_ms: u64) {
+        let key = Self::key(c, window);
+        let process_key = Self::process_key(c);
+        if state == "Applied" {
+            self.seen.insert(key.clone());
+            self.applied_at.insert(key, now_ms);
+            self.failed_at.remove(&process_key);
+        } else {
+            let count = *self.failed_at.get(&process_key).unwrap_or(&0) + 1;
+            self.failed_at.insert(process_key, count);
+        }
+    }
+}
+
+fn classify_demo(window: u64) -> WindowKind {
+    if window == 198_414 { WindowKind::Main } else { WindowKind::Unknown }
+}
+
+fn may_schedule_demo(_window: u64, kind: WindowKind) -> bool {
+    kind == WindowKind::Main
+}
+
+fn main() {
+    let mut watcher = Watcher::new(639_340_396_466_127_885);
+    let candidate = Candidate {
+        pid: 17108,
+        ticks: 639_341_593_594_701_014,
+        main: 198_414,
+        windows: vec![198_414],
+        elevated: false,
+        fresh: true,
+    };
+    let decision = watcher.poll(&candidate, 1_000, false, &classify_demo, &may_schedule_demo);
+    println!("decision: {:?}", decision);
+    if let Decision::Inject(window) = decision {
+        watcher.record_inject_result(&candidate, window, "Applied", 1_500);
+    }
+    let again = watcher.poll(&candidate, 2_000, false, &classify_demo, &may_schedule_demo);
+    println!("after applied: {:?}", again);
+}

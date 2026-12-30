@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# 实验性 PoC：仅在官方文档规范下编写，尚未在 Linux + Rattle 工具链上编译/证明。
+rattle_binary(
+    name = "rattle-watcher",
+    deps = ["@rattle//library/std"],
+)
