@@ -53,6 +53,7 @@ CLI 沿用 C#：`-Watch -Manifest -BuildDirectory [-HostProcessId] [-StopFile] [
   - + 流式 SHA-256，`--table-space 1048576`（当前 `build.ps1` 默认）：**7.2 MB / 42.2 MB**。
   - + 流式 SHA-256，`--table-space 262144`（256 KiB）：7.2 MB / 41.4 MB。
   - C# 对照（同机同时段）：工作集 25→26.2 MB，私有提交 17.8→18.9 MB，CPU +0.547 秒（约 2.7% 单核）。
+  - **生产实测（插件 94fe587 已切换 Rattle 看守，`rattle-watcher.exe` PID 384388，稳定运行后）**：工作集 7.4 MB，私有提交 18.1 MB，1 线程，20.3 秒 CPU +0.015625 秒（约 0.08% 单核）；启动早期曾为 7.2 MB / 42.2 MB，运行后运行时回收线程与堆页，稳定在 18.1 MB。同一进程在 Claude 关闭重开后独立完成注入（09:40:16 `LoadingLanguage` → 09:40:21 `Applied`），插件状态 `watch/Applied`。
   - 原因：① Rattle 默认在 `.data` 预留 256 MiB 泛型运行表空间，加载即计入私有提交；② 原实现 `std::fs::read` 整读 4.8 MB `catalog.json` 再复制一份做 SHA-256，触发运行时多块 8 MB 堆。两项处理后私有提交从 329.2 MB 降到 42.2 MB（−87.2%），工作集从 24.4 MB 降到 7.2 MB（−70.5%）。
   - 剩余下限：加载 `user32.dll` 的 Rattle 进程空程序约 41 MB 私有提交（运行时每线程 8 MB 堆块决定）；当前看守已接近该下限。C# 私有提交更低（18.9 MB），但工作集和 CPU 高于本版 Rattle：Rattle 7.2 MB 工作集 vs C# 26.2 MB，CPU <0.08% vs 2.7% 单核。
 - 测试后已恢复生产 C# 看守，Claude 由生产看守重新注入并显示已汉化（`autoApply=true`, `Applied`）。
