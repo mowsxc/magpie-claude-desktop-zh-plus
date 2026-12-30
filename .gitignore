@@ -13,3 +13,6 @@ docs/NOTEBOOK.md
 
 # 本地重构规格，不上传
 REFACTOR.md
+
+# 项目内临时目录
+_tmp/

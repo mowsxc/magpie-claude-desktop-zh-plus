@@ -1,20 +1,22 @@
-# Rattle watcher PoC（实验性，未编译）
+# Rattle watcher PoC
 
-本目录按官方 `rattle/docs/GUIDE.md` 与 `skills/rattle/SKILL.md` 的 Rust 方言规范，写了看守决策核心的 Rattle 版本：
-`src/main.rt` 只负责候选窗口判定与状态表（seen / appliedAt / failedAt / unknownAt），不含 Win32。
+已用 **Rattle for Windows x64 v0.1.0-preview.1**（`olekspa/rattle-windows-compiler` 2026-12-30 发布，60 MB 便携包）在 Windows 上实际编译并运行。
 
-## 为什么没有接入插件
+- 工具包：`_tmp/rattle-win/Rattle-Windows-x64-v0.1.0-preview.1.zip`（SHA256 `88e0e10a68ed05d95655baf5d0835b70a345d5e27f168d49a8d77be9abff5c4b`，与官方发布页一致）
+- 编译：`windows-x64\build.cmd experiments\rattle-watcher\src\main.rt watchcore.exe`（Windows 目标强制 `--unproved`，无形式证明）
+- 运行 `watchcore.exe` 输出：
+  ```
+  decision: Inject(198414)
+  after applied: Skip
+  ```
+- 该程序是看守决策核心（fresh/seen/appliedAt/failedAt/unknownAt/冷却/提权交接）。
 
-- Rattle 目前只支持 **x86-64 Linux**（README：`Rattle only supports x86-64 Linux`），本机是 Windows 11；本机也无 WSL/Docker/Bazel。
-- 官方指南明确：标准库**不能启动进程**；FFI 契约只作为公理且没有覆盖可执行文件的定理；没有 Windows 目标。
-- 插件看守需要 Win32（进程枚举、EnumWindows、UIAutomation、SendInput/PostMessage、TokenElevation、命名 Mutex、UAC），这些无法由 Rattle 直接提供。
-- 编译器无预编译发行版，需要 Linux + Bazelisk + 4–6 小时自举（32GB 内存）。
+## 旧记录
 
-## 在 Linux 上如何尝试编译
+2026-12-22 旧项目 `D:\dev\rattle`（现 `D:\old_to_delete\dev\rattle`）曾下载 `qubitpage/rattle-windows` 的 kit 和原生 `winkit/rattle-for-windows`（`rattle.exe`），并用它编译过 `PrismTail_Rattle.exe`；2026-12-23 02:02 清理命令把 `kit winfork winkit wslsrc` 删除，只剩 `RATTLE_DEEP_DIVE.md` 与日志（旧会话记录保存在 `E:\旧盘文件待整理\Backup-2026-12-23\user-home-full\.claude\projects\D--dev-rattle\`）。
 
-```sh
-# 在 x86-64 Linux（12 核、32GB 内存）按仓库 rattle/README.md 自举出 rattle 编译器后：
-git clone https://github.com/anthropics/rattle
-# 按官方 tests/outside 方式把本目录作为 Bazel module 接入 @rattle
-bazel run //experiments/rattle-watcher:rattle-watcher
-```
+## 接入完整看守仍要做的
+
+- 用 `unsafe extern "win64"` 声明 `LoadLibraryExW`/`GetProcAddress` 动态调用 `user32.dll`（EnumWindows、GetWindowThreadProcessId、IsWindowVisible、GetClassNameW 等）和 `kernel32.dll`（OpenProcess、QueryFullProcessImageNameW、GetProcessTimes、OpenProcessToken、GetTokenInformation 等）。
+- 子进程注入用 `std::process::Command` 启动 C# `RuntimeConsoleBridge.exe` 子进程并读 stdout。
+- 命名 Mutex、StopFile、HostProcessId 存活检查、ElevationRequired 提权与 UAC 重启。
