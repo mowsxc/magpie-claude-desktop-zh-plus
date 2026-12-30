@@ -1,9 +1,9 @@
-# Rattle watcher PoC（Windows 移植版实测）
+# Rattle watcher（Windows 移植版，全功能等价实现）
 
 使用 **Rattle for Windows x64 v0.1.0-preview.1**（`olekspa/rattle-windows-compiler`，2026-12-30 发布）在本机 Windows 上实际编译并运行。
 
 - 工具包：`_tmp/rattle-win/Rattle-Windows-x64-v0.1.0-preview.1.zip`（SHA256 `88e0e10a68ed05d95655baf5d0835b70a345d5e27f168d49a8d77be9abff5c4b`，与官方发布页一致）
-- 编译（输出文件名不能已存在）：
+- 编译（输出文件名不能已存在；路径不能含逗号）：
   ```
   windows-x64\build.cmd experiments\rattle-watcher\src\main.rt     watchcore.exe
   windows-x64\build.cmd experiments\rattle-watcher\src\watch_win.rt watch_win.exe
@@ -14,22 +14,49 @@
 
 | 文件 | 说明 |
 |---|---|
-| `src/main.rt` | 看守决策核心（fresh/seen/appliedAt/failedAt/unknownAt/冷却/提权交接） |
-| `src/watch_win.rt` | 可运行的 Windows 看守原型：1 秒轮询、`FindWindowExW` 找可见 Claude 主窗、`GetWindowThreadProcessId` + `OpenProcess` + `QueryFullProcessImageNameW` + `GetProcessTimes` 验证进程与启动时刻、通过 `CreateProcessW` 启动 C# `RuntimeConsoleBridge.exe` 子进程（stdout 重定向到文件）完成注入 |
+| `src/main.rt` | 决策核心实验（同步规则，未接 Win32） |
+| `src/watch_win.rt` | 全功能 Windows 看守，与 C# `Watcher` 等价；通过 `-Adapter` 指定已编译的 `RuntimeConsoleBridge.exe` |
+
+## 与 C# Watcher 的等价范围
+
+CLI 沿用 C#：`-Watch -Manifest -BuildDirectory [-HostProcessId] [-StopFile] [-StateFile] [-SkipClaudeStartedThrough] [-PollMs] [-ActivateClaude]`；仅多一个必需的 `-Adapter <bridge.exe>`（Rattle 看守自身不是 bridge，不能像 C# 那样自调用）。已实现：
+
+1. 清单校验：version 1/2、`payload`/`catalog` 文件存在与纯 Rattle SHA-256 校验、`CLAUDE_ZH_APPLIED_<32hex>` 格式。
+2. 命名 Mutex：`Local\Claude3pZhRuntime-<SHA256(SID|exe小写) 大写十六进制>`，与 C# 同 SID 计算（TOKEN_USER → ConvertSidToStringSidW）；最多等待 6 秒并检查宿主存活，抢占失败写同一 stderr 文案并退出 1。
+3. 宿主进程启动时刻绑定、停止文件、`-PollMs` 50..60000（默认 1000）。
+4. 候选扫描：可见 `Chrome_WidgetWin_1`、排除 DevTools 标题、`QueryFullProcessImageNameW` 匹配 `sourceExecutable`、`GetProcessTimes` 转 .NET ticks、主窗口取首个无 owner 窗口，必须唯一候选。
+5. `fresh`（skip+10,000,000 ticks）、baseline/`seen`、`appliedAt` 60 秒、`failedAt` 3 次、`unknownAt` 3 秒、`timedOut`。
+6. 调用 bridge `--classify-window <exe> <pid> <ticks> <window> <main>`（2 秒超时/退出码校验），`MaySchedule` 含 DevTools `app://localhost` 路由与 setup/main 判定。
+7. 注入子进程：位置参数 + `--watch-target`/`--watch-window`/`--activate-claude`，stdout/stderr 文件重定向，90 秒超时、250ms 取消检查（停止文件/宿主变化/目标退出）、`TerminateProcess`；stderr `CLAUDE_ZH_SUBMITTING` 检测；解析最后一行 JSON 与 `applicationPid`/`applicationStartTicks`。
+8. 失败状态表、`WaitingForClaude` 重试、`InjectionSuspended`、合成状态（`AdapterTimeout`/`OwnerChanged`/`ApplicationExited`）、`AdapterError` 的 `EmptyAdapterOutput`/`InvalidAdapterOutput`。
+9. 目标提权且自身未提权时输出 `ElevationRequired` 并退出；`-StateFile` 逐行追加；`result.json` 字段与 ISO 时间；错误信息与退出码。
 
 ## 实测结果
 
-- `watchcore.exe`：输出 `decision: Inject(198414)` / `after applied: Skip`。
-- `watch_win.rt` 端到端（真实 Claude 20.10192.1.0 窗口）：
-  - `LoadingLanguage` → 第 1 次 `ForegroundActivationDenied` → 第 2 次 `ConsoleValueNotVerified` → 第 3 次 `Applied`（`#32770` 文件框选中，`pickerIdentityBits=127`）。
-- 资源（空闲轮询 10 秒）：工作集 **5.9 MB**，私有提交约 **293 MB**（256 MiB 地址空间表预留），CPU 增量低于 15.6ms 计时粒度，约 **<0.1% 单核**；对比 C# 看守 23.9 MB / 1.64%。
+- `watchcore.exe`：`decision: Inject(198414)` / `after applied: Skip`。
+- SHA-256：`abc`、空串向量与标准一致。
+- 真实 Claude 20.10192.1.0（2026-12-30）：Rattle 看守完整启动、关闭并重开 Claude 后独立完成注入：
+  - `LoadingLanguage` → `Applied`（`devToolsOpenMethod=Shortcut`, `scriptSubmitted=true`, `pickerIdentityBits=127`, `pickerWindowClass=#32770`, `catalogDialogState=SelectedNative`, `applicationPid=377528`, `applicationStartTicks=639342188614259405`）。
+- 状态机（fake adapter，不触碰 UI）：
+  - `FocusChanged` 连续 3 次：`WaitingForClaude` attempt 1/2/3 → `InjectionSuspended`（`reason=repeated failures`）。
+  - 空输出：`AdapterError`（`EmptyAdapterOutput`），写入 `seen` 不重试。
+  - 失败但 `scriptSubmitted=true`：直接记录状态、不进入重试。
+  - `-SkipClaudeStartedThrough` 覆盖当前会话：baseline 模式 0 次分类/注入，`result.json` state=null。
+- Mutex：与生产 C# 看守同名；宿主存活时约 6 秒后退出 1，文案与 C# 一致。
+- 退出码：缺少清单/非法清单/宿主不存在/互斥占用均为 1。
+- 资源（空闲轮询 1 秒，20.34 秒采样，同一时刻对比生产 C# 看守）：
+  - Rattle：工作集 24.4 MB，私有提交 329.2 MB，CPU 增量低于 15.6ms 计时粒度（<0.08% 单核），20 秒内无增长。
+  - C#：工作集 25→26.2 MB，私有提交 17.8→18.9 MB，CPU +0.547 秒（约 2.7% 单核）。
+  - 结论：Rattle 工作集接近 C#、CPU 更低，但私有提交高约 17 倍（Rattle 运行时预留），内存占用明显更大。
+- 测试后已恢复生产 C# 看守，Claude 由生产看守重新注入并显示已汉化（`autoApply=true`, `Applied`）。
 
-## 限制（原型，不是生产 watcher）
+## 已知差异 / 边界
 
-- 只按标题/类 `FindWindowExW("Chrome_WidgetWin_1", "Claude")` 找可见主窗，未支持 setup 窗口、多窗口、`EnumWindows` 分类。
-- 未实现 C# 看守的命名 Mutex、HostProcessId 启动时刻绑定、`-StateFile`、ElevationRequired 提权重启、`seen/appliedAt/failedAt/unknownAt` 完整状态与 `InjectionSuspended` 之外的细节。
-- 子进程通过 `LoadLibraryExW`/`GetProcAddress` 动态调用 `user32.dll`/`kernel32.dll`（Rattle 官方封闭导入表外），`CreateProcessW` 重定向 stdout 到文件。
-- `std::process::Command` 在 Windows 预览版报 `starting a process is not supported yet`，所以自行调用 `CreateProcessW`。
+- 多一个 `-Adapter` 参数（见上）。
+- 分类/注入输出用固定临时文件（`buildDir\classify-out.txt`、`adapter-out.txt`），不是匿名管道；状态语义一致，但同一 buildDir 只能有一个看守（与 C# 的 Mutex 约束相同）。
+- 标题转字符串只保留 ASCII，仅用于 DevTools 标题/URL 判定。
+- 子进程创建失败时按合成取消状态处理（C# 为未捕获异常退出）。
+- 通过 `LoadLibraryExW`/`GetProcAddress` 动态调用 `user32.dll`/`kernel32.dll`/`advapi32.dll` 中 Rattle 标准库未暴露的函数；`std::process::Command` 在 Windows 预览版报 `starting a process is not supported yet`。
 
 ## 旧记录（2026-12-22/23）
 

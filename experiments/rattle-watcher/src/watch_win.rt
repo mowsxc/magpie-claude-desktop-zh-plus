@@ -1,10 +1,83 @@
-// Experimental Rattle (Rust dialect) Windows watcher prototype.
-// Uses the community Rattle for Windows x64 port; Windows builds are --unproved.
+// Rattle (Rust dialect) Windows watcher, feature-parity port of the C# Watcher.
+// CLI: -Watch -Manifest <file> -Adapter <bridge.exe> -BuildDirectory <dir>
+//      [-HostProcessId <pid>] [-StopFile <file>] [-StateFile <file>]
+//      [-SkipClaudeStartedThrough <ticks>] [-PollMs <ms>] [-ActivateClaude]
+// -Adapter points at the compiled RuntimeConsoleBridge.exe; the C# watcher
+// instead spawns itself for classification and injection.
+// Implements manifest/hash validation, named mutex, host start-tick binding,
+// visible-window candidate scan, window classification, MaySchedule,
+// adapter spawning/timeout/cancellation, failure retry/suspension, elevation
+// handoff, state-file append and result.json report.
 #![dialect(Rust)]
-
+fn sha256(data: &[u8]) -> [u8; 32] {
+    let k: [u32; 64] = [
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+    ];
+    let mut h: [u32; 8] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    let mut msg: Vec<u8> = Vec::new();
+    for i in 0..data.len() { msg.push(data[i]); }
+    let bit_len: u64 = (data.len() as u64) * 8;
+    msg.push(0x80);
+    while msg.len() % 64 != 56 { msg.push(0); }
+    for i in 0..8 { let shift = (7 - i) * 8; msg.push(((bit_len >> shift) & 0xff) as u8); }
+    let mut chunk = 0;
+    while chunk < msg.len() {
+        let mut w: [u32; 64] = [0; 64];
+        for i in 0..16 {
+            let j = chunk + i * 4;
+            w[i] = ((msg[j] as u32) << 24) | ((msg[j+1] as u32) << 16) | ((msg[j+2] as u32) << 8) | (msg[j+3] as u32);
+        }
+        for i in 16..64 {
+            let x = w[i-15]; let y = w[i-2];
+            let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+            let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
+            w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
+        }
+        let mut a = h[0]; let mut b = h[1]; let mut c = h[2]; let mut d = h[3];
+        let mut e = h[4]; let mut f = h[5]; let mut g = h[6]; let mut hh = h[7];
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(k[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1); d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b); h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f); h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+        chunk += 64;
+    }
+    let mut out: [u8; 32] = [0; 32];
+    for i in 0..8 {
+        out[i*4] = ((h[i] >> 24) & 0xff) as u8;
+        out[i*4+1] = ((h[i] >> 16) & 0xff) as u8;
+        out[i*4+2] = ((h[i] >> 8) & 0xff) as u8;
+        out[i*4+3] = (h[i] & 0xff) as u8;
+    }
+    out
+}
+fn sha256_hex(data: &[u8]) -> String {
+    let d = sha256(data);
+    let mut s = String::new();
+    for i in 0..32 {
+        let hi = d[i] >> 4; let lo = d[i] & 15;
+        let hc = if hi < 10 { (b'0' + hi) as char } else { (b'a' + hi - 10) as char };
+        let lc = if lo < 10 { (b'0' + lo) as char } else { (b'a' + lo - 10) as char };
+        s.push(hc); s.push(lc);
+    }
+    s
+}
 use std::os::windows::kernel32::{
-    LoadLibraryExW, GetProcAddress, CreateFileW, ReadFile, GetFileSizeEx,
-    WaitForSingleObject, CloseHandle, SetHandleInformation, Sleep, GetLastError,
+    LoadLibraryExW, GetProcAddress, CreateFileW, WaitForSingleObject, CloseHandle, SetHandleInformation,
+    Sleep, GetLastError, GetCurrentProcessId, GetCurrentProcess,
 };
 
 #[repr(C)]
@@ -36,14 +109,67 @@ struct ProcessInfo { h_process: usize, h_thread: usize, pid: u32, tid: u32 }
 type FindWindowExWFn = unsafe extern "win64" fn(usize, usize, *const u16, *const u16) -> usize;
 type GetWindowThreadProcessIdFn = unsafe extern "win64" fn(usize, *mut u32) -> u32;
 type IsWindowVisibleFn = unsafe extern "win64" fn(usize) -> i32;
+type GetWindowFn = unsafe extern "win64" fn(usize, u32) -> usize;
+type GetWindowTextWFn = unsafe extern "win64" fn(usize, *mut u16, i32) -> i32;
+type GetForegroundWindowFn = unsafe extern "win64" fn() -> usize;
 type OpenProcessFn = unsafe extern "win64" fn(u32, i32, u32) -> usize;
 type QueryFullProcessImageNameWFn = unsafe extern "win64" fn(usize, u32, *mut u16, *mut u32) -> i32;
 type GetProcessTimesFn = unsafe extern "win64" fn(usize, *mut i64, *mut i64, *mut i64, *mut i64) -> i32;
 type CreateProcessWFn = unsafe extern "win64" fn(*const u16, *mut u16, *mut u8, *mut u8, i32, u32, *mut u8, *const u16, *mut StartupInfoW, *mut ProcessInfo) -> i32;
+type TerminateProcessFn = unsafe extern "win64" fn(usize, u32) -> i32;
+type CreateMutexWFn = unsafe extern "win64" fn(*mut u8, i32, *const u16) -> usize;
+type ReleaseMutexFn = unsafe extern "win64" fn(usize) -> i32;
+type OpenProcessTokenFn = unsafe extern "win64" fn(usize, u32, *mut usize) -> i32;
+type GetTokenInformationFn = unsafe extern "win64" fn(usize, i32, *mut u8, u32, *mut u32) -> i32;
+type ConvertSidToStringSidWFn = unsafe extern "win64" fn(usize, *mut usize) -> i32;
+type LocalFreeFn = unsafe extern "win64" fn(usize) -> usize;
+type GetTickCount64Fn = unsafe extern "win64" fn() -> u64;
+type GetExitCodeProcessFn = unsafe extern "win64" fn(usize, *mut u32) -> i32;
+type GetSystemTimeFn = unsafe extern "win64" fn(*mut SystemTime) -> ();
 
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const TO_DOTNET_TICKS: i64 = 504_911_232_000_000_000;
+const WAIT_OBJECT_0: u32 = 0;
+const WAIT_ABANDONED: u32 = 0x80;
+const WAIT_TIMEOUT: u32 = 0x102;
+
+#[repr(C)]
+struct SystemTime {
+    year: u16, month: u16, day_of_week: u16, day: u16,
+    hour: u16, minute: u16, second: u16, milliseconds: u16,
+}
+
+struct Win {
+    find_window_ex: FindWindowExWFn,
+    get_window_pid: GetWindowThreadProcessIdFn,
+    is_visible: IsWindowVisibleFn,
+    get_window: GetWindowFn,
+    get_window_text: GetWindowTextWFn,
+    get_foreground: GetForegroundWindowFn,
+    open_process: OpenProcessFn,
+    query_image: QueryFullProcessImageNameWFn,
+    get_times: GetProcessTimesFn,
+    create_process: CreateProcessWFn,
+    terminate_process: TerminateProcessFn,
+    create_mutex: CreateMutexWFn,
+    release_mutex: ReleaseMutexFn,
+    open_process_token: OpenProcessTokenFn,
+    get_token_info: GetTokenInformationFn,
+    convert_sid: ConvertSidToStringSidWFn,
+    local_free: LocalFreeFn,
+    get_tick: GetTickCount64Fn,
+    get_exit_code: GetExitCodeProcessFn,
+    get_system_time: GetSystemTimeFn,
+}
+
+fn dyn_fn<T>(lib: usize, name: &str, get_proc: unsafe extern "win64" fn(usize, *const u8) -> usize) -> T {
+    let mut bytes: Vec<u8> = Vec::new();
+    for i in 0..name.len() { bytes.push(name.as_bytes()[i]); }
+    bytes.push(0);
+    let addr = unsafe { get_proc(lib, bytes.as_ptr()) };
+    unsafe { core::mem::transmute_copy(&addr) }
+}
 
 fn wide(s: &str) -> Vec<u16> {
     let mut v: Vec<u16> = Vec::new();
@@ -72,40 +198,160 @@ fn same_path_wide(a: &[u16], b: &[u16]) -> bool {
     true
 }
 
+fn wide_to_string(buf: &[u16], len: usize) -> String {
+    let mut s = String::new();
+    let n = if len < buf.len() { len } else { buf.len() };
+    for i in 0..n {
+        let c = buf[i];
+        if c == 0 { break; }
+        if c < 128 { s.push((c as u8) as char); } else { s.push('?'); }
+    }
+    s
+}
+
+fn read_wide_ptr(ptr: usize) -> String {
+    let mut s = String::new();
+    if ptr == 0 { return s; }
+    let base = ptr as *const u16;
+    for i in 0..256 {
+        let c = unsafe { *base.offset(i as isize) };
+        if c == 0 { break; }
+        if c < 128 { s.push((c as u8) as char); } else { s.push('?'); }
+    }
+    s
+}
+
+fn trim_start(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && (bytes[i] == 32 || bytes[i] == 9 || bytes[i] == 10 || bytes[i] == 13) { i += 1; }
+    s[i..].to_string()
+}
+
 fn json_field(text: &str, key: &str) -> String {
     let needle = format!("\"{}\"", key);
-    let pos = match text.find(&needle) { Some(p) => p, None => return String::new() };
-    let rest = &text[pos + needle.len()..];
-    let colon = match rest.find(":") { Some(p) => p, None => return String::new() };
-    let after = rest[colon + 1..].trim_start();
-    if !after.starts_with("\"") { return String::new(); }
-    let bytes = after.as_bytes();
-    let mut out = String::new();
-    let mut i = 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == 34 { break; }
-        if b == 92 && i + 1 < bytes.len() {
-            i += 1;
-            let c = bytes[i];
-            if c == 92 || c == 34 { out.push(c as char); }
-            else if c == 47 { out.push('/'); }
-            else if c == 110 { out.push('\n'); }
-            else { out.push(c as char); }
-        } else {
-            out.push(b as char);
+    let mut from = 0;
+    while from < text.len() {
+        let rest = &text[from..];
+        let pos = match rest.find(&needle) { Some(p) => from + p, None => return String::new() };
+        let after_key = pos + needle.len();
+        let tail = &text[after_key..];
+        let colon = match tail.find(":") { Some(p) => p, None => return String::new() };
+        let after = trim_start(&tail[colon + 1..]);
+        if after.starts_with("\"") {
+            let bytes = after.as_bytes();
+            let mut out = String::new();
+            let mut i = 1;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b == 34 { break; }
+                if b == 92 && i + 1 < bytes.len() {
+                    i += 1;
+                    let c = bytes[i];
+                    if c == 92 || c == 34 { out.push(c as char); }
+                    else if c == 47 { out.push('/'); }
+                    else if c == 110 { out.push('\n'); }
+                    else if c == 114 { out.push('\r'); }
+                    else if c == 116 { out.push('\t'); }
+                    else { out.push(c as char); }
+                } else { out.push(b as char); }
+                i += 1;
+            }
+            return out;
         }
+        from = after_key;
+    }
+    String::new()
+}
+
+fn json_int_field(text: &str, key: &str) -> i64 {
+    let needle = format!("\"{}\"", key);
+    let pos = match text.find(&needle) { Some(p) => p, None => return 0 };
+    let tail = &text[pos + needle.len()..];
+    let colon = match tail.find(":") { Some(p) => p, None => return 0 };
+    let after = trim_start(&tail[colon + 1..]);
+    let bytes = after.as_bytes();
+    let mut i = 0;
+    let mut neg = false;
+    if i < bytes.len() && bytes[i] == 45 { neg = true; i += 1; }
+    let mut n: i64 = 0;
+    while i < bytes.len() && bytes[i] >= 48 && bytes[i] <= 57 {
+        n = n * 10 + ((bytes[i] - 48) as i64);
         i += 1;
     }
-    out
+    if neg { -n } else { n }
+}
+
+fn json_int_field_last(text: &str, key: &str) -> i64 {
+    let needle = format!("\"{}\"", key);
+    let mut last: i64 = 0;
+    let mut from = 0;
+    let bytes = text.as_bytes();
+    while from < text.len() {
+        let rest = &text[from..];
+        let pos = match rest.find(&needle) { Some(p) => from + p, None => break };
+        let after_key = pos + needle.len();
+        let tail = &text[after_key..];
+        let colon = match tail.find(":") { Some(p) => p, None => break };
+        let start = after_key + colon + 1;
+        let mut i = start;
+        while i < bytes.len() && (bytes[i] == 32 || bytes[i] == 9 || bytes[i] == 10 || bytes[i] == 13) { i += 1; }
+        let mut neg = false;
+        if i < bytes.len() && bytes[i] == 45 { neg = true; i += 1; }
+        let mut n: i64 = 0;
+        let mut any = false;
+        while i < bytes.len() && bytes[i] >= 48 && bytes[i] <= 57 { n = n * 10 + ((bytes[i] - 48) as i64); i += 1; any = true; }
+        if any { last = if neg { -n } else { n }; }
+        from = after_key;
+    }
+    last
+}
+
+fn is_blank(s: &str) -> bool {
+    let b = s.as_bytes();
+    for i in 0..b.len() {
+        let c = b[i];
+        if c != 32 && c != 9 && c != 10 && c != 13 { return false; }
+    }
+    true
+}
+
+fn json_bool_field(text: &str, key: &str) -> bool {
+    let needle = format!("\"{}\"", key);
+    let pos = match text.find(&needle) { Some(p) => p, None => return false };
+    let tail = &text[pos + needle.len()..];
+    let colon = match tail.find(":") { Some(p) => p, None => return false };
+    let after = trim_start(&tail[colon + 1..]);
+    after.starts_with("true")
 }
 
 fn quote_arg(s: &str) -> String {
-    if s.contains(' ') || s.contains('\t') {
-        format!("\"{}\"", s)
-    } else {
-        s.to_string()
+    if s.is_empty() { return String::from("\"\""); }
+    let b = s.as_bytes();
+    let mut needs = false;
+    for i in 0..b.len() {
+        let c = b[i];
+        if c == 32 || c == 9 || c == 10 || c == 13 || c == 34 { needs = true; break; }
     }
+    if !needs { return s.to_string(); }
+    let mut out = String::from("\"");
+    let mut backslashes: usize = 0;
+    for i in 0..b.len() {
+        let c = b[i];
+        if c == 92 { backslashes += 1; }
+        else if c == 34 {
+            for _j in 0..(backslashes * 2 + 1) { out.push('\\'); }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _j in 0..backslashes { out.push('\\'); }
+            backslashes = 0;
+            out.push(c as char);
+        }
+    }
+    for _j in 0..(backslashes * 2) { out.push('\\'); }
+    out.push('"');
+    out
 }
 
 fn extract_last_json(text: &str) -> String {
@@ -117,153 +363,702 @@ fn extract_last_json(text: &str) -> String {
     best
 }
 
-fn proc_start_ticks(open_process: OpenProcessFn, get_times: GetProcessTimesFn, pid: u32) -> i64 {
-    let h = unsafe { open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+fn is_hex_64(s: &str) -> bool {
+    if s.len() != 64 { return false; }
+    let b = s.as_bytes();
+    for i in 0..64 {
+        let c = b[i];
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false; }
+    }
+    true
+}
+
+fn is_marker(s: &str) -> bool {
+    if !s.starts_with("CLAUDE_ZH_APPLIED_") || s.len() != 50 { return false; }
+    let b = s.as_bytes();
+    for i in 18..50 {
+        let c = b[i];
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false; }
+    }
+    true
+}
+
+fn hex_upper(data: &[u8]) -> String {
+    let d = sha256(data);
+    let mut s = String::new();
+    for i in 0..32 {
+        let hi = d[i] >> 4; let lo = d[i] & 15;
+        let hc = if hi < 10 { (48 + hi) as char } else { (65 + hi - 10) as char };
+        let lc = if lo < 10 { (48 + lo) as char } else { (65 + lo - 10) as char };
+        s.push(hc); s.push(lc);
+    }
+    s
+}
+
+fn starts_ci(s: &str, prefix: &str) -> bool {
+    if s.len() < prefix.len() { return false; }
+    let a = s.as_bytes(); let b = prefix.as_bytes();
+    for i in 0..prefix.len() {
+        let x = a[i]; let y = b[i];
+        let xl = if x >= 65 && x <= 90 { x + 32 } else { x };
+        let yl = if y >= 65 && y <= 90 { y + 32 } else { y };
+        if xl != yl { return false; }
+    }
+    true
+}
+
+fn proc_start_ticks(w: &Win, pid: u32) -> i64 {
+    if pid == 0 { return 0; }
+    let h = unsafe { (w.open_process)(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h == 0 { return 0; }
-    let mut creation: i64 = 0;
-    let mut exit: i64 = 0;
-    let mut kernel: i64 = 0;
-    let mut user: i64 = 0;
-    let ok = unsafe { get_times(h, &mut creation, &mut exit, &mut kernel, &mut user) };
+    let mut creation: i64 = 0; let mut exit: i64 = 0; let mut kernel: i64 = 0; let mut user: i64 = 0;
+    let ok = unsafe { (w.get_times)(h, &mut creation, &mut exit, &mut kernel, &mut user) };
     unsafe { CloseHandle(h); }
     if ok == 0 { 0 } else { creation + TO_DOTNET_TICKS }
 }
 
+fn owner_alive(w: &Win, host_pid: u32, host_start: i64) -> bool {
+    if host_pid == 0 { return true; }
+    return proc_start_ticks(w, host_pid) == host_start;
+}
+
+fn target_alive(w: &Win, pid: u32, ticks: i64) -> bool {
+    return proc_start_ticks(w, pid) == ticks;
+}
+
+fn process_elevated(w: &Win, pid: u32) -> i32 {
+    if pid == 0 { return -1; }
+    let h = unsafe { (w.open_process)(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h == 0 { return -1; }
+    let mut token: usize = 0;
+    let ok = unsafe { (w.open_process_token)(h, 8, &mut token) };
+    unsafe { CloseHandle(h); }
+    if ok == 0 { return -1; }
+    let mut val: i32 = 0;
+    let mut len: u32 = 0;
+    let got = unsafe { (w.get_token_info)(token, 20, &mut val as *mut i32 as *mut u8, 4, &mut len) };
+    unsafe { CloseHandle(token); }
+    if got == 0 { return -1; }
+    if val != 0 { 1 } else { 0 }
+}
+
+fn current_sid(w: &Win) -> String {
+    let mut token: usize = 0;
+    let ok = unsafe { (w.open_process_token)(usize::MAX, 8, &mut token) };
+    if ok == 0 { return String::from("unknown"); }
+    let mut buf = [0u64; 32];
+    let mut len: u32 = 0;
+    let got = unsafe { (w.get_token_info)(token, 1, buf.as_mut_ptr() as *mut u8, 256, &mut len) };
+    if got == 0 { unsafe { CloseHandle(token); } return String::from("unknown"); }
+    let mut sid_ptr: usize = 0;
+    unsafe { (w.convert_sid)(buf[0] as usize, &mut sid_ptr); }
+    let sid = read_wide_ptr(sid_ptr);
+    if sid_ptr != 0 { unsafe { (w.local_free)(sid_ptr); } }
+    unsafe { CloseHandle(token); }
+    if sid.is_empty() { String::from("unknown") } else { sid }
+}
+
+struct ProcResult {
+    stdout: String,
+    stderr: String,
+    cancelled: String,
+    exit_code: u32,
+}
+
+fn spawn_capture(w: &Win, cmdline: &str, out_path: &str, err_path: &str, timeout_ms: u32,
+                 stop_file: &str, host_pid: u32, host_start: i64, target_pid: u32, target_ticks: i64) -> ProcResult {
+    let _ = std::fs::remove_file(out_path);
+    let _ = std::fs::remove_file(err_path);
+    let out_w = wide(out_path);
+    let err_w = wide(err_path);
+    let out_h = unsafe { CreateFileW(out_w.as_ptr(), 0x40000000, 3, core::ptr::null_mut(), 2, 0x80, 0) };
+    let err_h = unsafe { CreateFileW(err_w.as_ptr(), 0x40000000, 3, core::ptr::null_mut(), 2, 0x80, 0) };
+    unsafe { SetHandleInformation(out_h, 1, 1); SetHandleInformation(err_h, 1, 1); }
+    let mut si = StartupInfoW {
+        cb: 104, _pad0: 0, lp_reserved: core::ptr::null_mut(), lp_desktop: core::ptr::null_mut(), lp_title: core::ptr::null_mut(),
+        dw_x: 0, dw_y: 0, dw_x_size: 0, dw_y_size: 0, dw_x_count_chars: 0, dw_y_count_chars: 0, dw_fill_attribute: 0,
+        dw_flags: 0x100, w_show_window: 0, cb_reserved2: 0, lp_reserved2: core::ptr::null_mut(),
+        h_std_input: 0, h_std_output: out_h, h_std_error: err_h,
+    };
+    let mut pi = ProcessInfo { h_process: 0, h_thread: 0, pid: 0, tid: 0 };
+    let mut cmd_w = wide(cmdline);
+    let created = unsafe { (w.create_process)(0usize as *const u16, cmd_w.as_mut_ptr(), core::ptr::null_mut(), core::ptr::null_mut(), 1, CREATE_NO_WINDOW, core::ptr::null_mut(), 0usize as *const u16, &mut si, &mut pi) };
+    let mut result = ProcResult { stdout: String::new(), stderr: String::new(), cancelled: String::new(), exit_code: 0 };
+    if created == 0 {
+        let err = unsafe { GetLastError() };
+        result.cancelled = format!("CreateProcessFailed:{}", err);
+    } else {
+        let mut elapsed: u32 = 0;
+        loop {
+            let wait = unsafe { WaitForSingleObject(pi.h_process, 250) };
+            if wait == WAIT_OBJECT_0 { break; }
+            elapsed += 250;
+            if host_pid > 0 && !owner_alive(w, host_pid, host_start) { result.cancelled = String::from("OwnerChanged"); break; }
+            if !stop_file.is_empty() && std::fs::metadata(stop_file).is_ok() { result.cancelled = String::from("OwnerChanged"); break; }
+            if target_pid > 0 && !target_alive(w, target_pid, target_ticks) { result.cancelled = String::from("ApplicationExited"); break; }
+            if elapsed >= timeout_ms { result.cancelled = String::from("AdapterTimeout"); break; }
+            if wait != WAIT_TIMEOUT && wait != WAIT_OBJECT_0 { break; }
+        }
+        if !result.cancelled.is_empty() { unsafe { (w.terminate_process)(pi.h_process, 1); } }
+        unsafe { WaitForSingleObject(pi.h_process, 5000); }
+        let mut code: u32 = 0;
+        unsafe { (w.get_exit_code)(pi.h_process, &mut code); }
+        result.exit_code = code;
+        unsafe { CloseHandle(pi.h_process); CloseHandle(pi.h_thread); }
+    }
+    unsafe { CloseHandle(out_h); CloseHandle(err_h); }
+    result.stdout = std::fs::read_to_string(out_path).unwrap_or_default();
+    result.stderr = std::fs::read_to_string(err_path).unwrap_or_default();
+    result
+}
+
+struct Candidate {
+    pid: u32,
+    ticks: i64,
+    main: usize,
+    elevated: bool,
+    fresh: bool,
+    windows: Vec<usize>,
+}
+
+struct Ctx {
+    build_dir: String,
+    state_file: String,
+    stop_file: String,
+    host_pid: u32,
+    host_start: i64,
+    skip_ticks: i64,
+    activate: bool,
+    self_elevated: bool,
+    started_ms: u64,
+    started_iso: String,
+    last_state: String,
+    last_submitted: bool,
+    last_pid: u32,
+    last_ticks: String,
+    report_file: String,
+    win: Win,
+}
+
+fn now_ms(c: &Ctx) -> u64 { unsafe { (c.win.get_tick)() } }
+
+fn pad_num(v: u16, width: usize, out: &mut String) {
+    let mut s = String::new();
+    let mut n = v;
+    if n == 0 { s.push('0'); }
+    while n > 0 {
+        s.push((48 + (n % 10)) as u8 as char);
+        n = n / 10;
+    }
+    while s.len() < width { s.push('0'); }
+    let mut rev = String::new();
+    for i in 0..s.len() { rev.push(s.as_bytes()[s.len() - 1 - i] as char); }
+    out.push_str(&rev);
+}
+
+fn iso_now(w: &Win) -> String {
+    let mut st = SystemTime { year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, milliseconds: 0 };
+    unsafe { (w.get_system_time)(&mut st); }
+    let mut out = String::new();
+    pad_num(st.year, 4, &mut out);
+    out.push('-'); pad_num(st.month, 2, &mut out);
+    out.push('-'); pad_num(st.day, 2, &mut out);
+    out.push('T'); pad_num(st.hour, 2, &mut out);
+    out.push(':'); pad_num(st.minute, 2, &mut out);
+    out.push(':'); pad_num(st.second, 2, &mut out);
+    out.push('.'); pad_num(st.milliseconds, 3, &mut out);
+    out.push('Z');
+    out
+}
+
+fn write_report(c: &Ctx, finished: bool) {
+    let state_part = if c.last_state.is_empty() { String::from("null") } else { format!("\"{}\"", c.last_state) };
+    let fin_iso = if finished { format!("\"{}\"", iso_now(&c.win)) } else { String::from("null") };
+    let _ = c.started_ms;
+    let body = format!("{{\"mode\":\"Watch\",\"startedAt\":\"{}\",\"finishedAt\":{},\"state\":{},\"scriptSubmitted\":{},\"applicationPid\":{},\"applicationStartTicks\":\"{}\",\"skipClaudeStartedThrough\":\"{}\"}}",
+        c.started_iso, fin_iso, state_part, if c.last_submitted { "true" } else { "false" }, c.last_pid, c.last_ticks, c.skip_ticks);
+    let _ = std::fs::write(&c.report_file, body);
+}
+
+fn append_state_file(c: &Ctx, line: &str) {
+    if c.state_file.is_empty() { return; }
+    let mut cur = std::fs::read_to_string(&c.state_file).unwrap_or_default();
+    cur.push_str(line);
+    cur.push('\n');
+    let _ = std::fs::write(&c.state_file, cur);
+}
+
+fn emit_simple(c: &mut Ctx, state: &str, pid: u32, extra: &str) {
+    c.last_state = state.to_string();
+    c.last_submitted = false;
+    if pid > 0 { c.last_pid = pid; }
+    let json = if extra.is_empty() {
+        format!("{{\"state\":\"{}\",\"applicationPid\":{}}}", state, pid)
+    } else {
+        format!("{{\"state\":\"{}\",\"applicationPid\":{},{}}}", state, pid, extra)
+    };
+    println!("{}", json);
+    append_state_file(c, &json);
+    write_report(c, false);
+}
+
+fn emit_outcome(c: &mut Ctx, raw: &str, state: &str, submitted: bool, app_pid: u32, app_ticks: &str, error_kind: &str) {
+    c.last_state = state.to_string();
+    c.last_submitted = submitted;
+    if app_pid > 0 { c.last_pid = app_pid; }
+    if !app_ticks.is_empty() { c.last_ticks = app_ticks.to_string(); }
+    let json = if raw.is_empty() {
+        format!("{{\"devToolsOpenMethod\":\"NotRequested\",\"state\":\"{}\",\"errorKind\":\"{}\",\"scriptSubmitted\":{},\"applicationPid\":{},\"applicationStartTicks\":\"{}\"}}",
+            state, if error_kind.is_empty() { state } else { error_kind }, if submitted { "true" } else { "false" }, app_pid, app_ticks)
+    } else { raw.to_string() };
+    println!("{}", json);
+    append_state_file(c, &json);
+    write_report(c, false);
+}
+
+fn classify_window(c: &mut Ctx, adapter: &str, source_exe: &str, cand: &Candidate, window: usize) -> String {
+    let out_path = format!("{}\\classify-out.txt", c.build_dir);
+    let err_path = format!("{}\\classify-err.txt", c.build_dir);
+    let cmd = format!("{} --classify-window {} {} {} {} {}", quote_arg(adapter), quote_arg(source_exe), cand.pid, cand.ticks, window, cand.main);
+    let res = spawn_capture(&c.win, &cmd, &out_path, &err_path, 2000, "", 0, 0, 0, 0);
+    if res.exit_code != 0 { return String::new(); }
+    let raw = res.stdout;
+    if raw.contains("\"kind\":null") { return String::new(); }
+    json_field(&raw, "kind")
+}
+
+fn may_schedule(c: &Ctx, window: usize, pid: u32, kind: &str) -> bool {
+    let fg = unsafe { (c.win.get_foreground)() };
+    if fg == window { return true; }
+    let mut fg_pid: u32 = 0;
+    unsafe { (c.win.get_window_pid)(fg, &mut fg_pid); }
+    if fg_pid != pid { return c.activate && kind == "main"; }
+    let mut buf = [0u16; 2048];
+    let n = unsafe { (c.win.get_window_text)(fg, buf.as_mut_ptr(), 2048) };
+    let title = wide_to_string(&buf, if n > 0 { n as usize } else { 0 });
+    let url = if starts_ci(&title, "DevTools - ") { &title["DevTools - ".len()..] }
+        else if starts_ci(&title, "Developer Tools - ") { &title["Developer Tools - ".len()..] }
+        else { return false; };
+    if !starts_ci(url, "app://localhost") { return false; }
+    let after_host = &url["app://localhost".len()..];
+    if !after_host.is_empty() && !after_host.starts_with("/") { return false; }
+    let path_part = match after_host.find("?") { Some(p) => &after_host[..p], None => after_host };
+    let mut path = path_part.to_string();
+    while path.ends_with("/") { path.pop(); }
+    let is_setup = path == "/setup-desktop-3p";
+    is_setup == (kind == "setup")
+}
+
+fn is_devtools_title(title: &str) -> bool {
+    return starts_ci(title, "DevTools - ") || starts_ci(title, "Developer Tools - ");
+}
+
+fn is_failure(state: &str) -> bool {
+    if state == "DeferredNoForegroundClaude" || state == "FocusChanged" || state == "FocusChangedBeforeExecute" { return true; }
+    if state == "ForegroundActivationDenied" || state == "DevToolsNotForeground" || state == "ApplicationExited" { return true; }
+    if state == "WindowNotReady" || state == "FrontendFocusNotVerified" || state == "ConsoleFocusNotVerified" { return true; }
+    if state == "ConsoleValueNotVerified" || state == "ConsolePromptNotEmpty" || state == "ApplicationIdentityChanged" { return true; }
+    if state == "ExistingFileDialog" || state == "CatalogDialogNotAvailable" || state == "ApplicationNotAcknowledged" { return true; }
+    false
+}
+
+fn vec_has(v: &Vec<String>, s: &str) -> bool {
+    for i in 0..v.len() { if v[i] == s { return true; } }
+    false
+}
+
+fn vec_push_unique(v: &mut Vec<String>, s: &str) {
+    if !vec_has(v, s) { v.push(s.to_string()); }
+}
+
+fn vec_get_time(v: &Vec<(String, u64)>, key: &str) -> Option<u64> {
+    for i in 0..v.len() { if v[i].0 == key { return Some(v[i].1); } }
+    None
+}
+
+fn vec_set_time(v: &mut Vec<(String, u64)>, key: &str, t: u64) {
+    for i in 0..v.len() { if v[i].0 == key { v[i].1 = t; return; } }
+    v.push((key.to_string(), t));
+}
+
+fn vec_remove_time(v: &mut Vec<(String, u64)>, key: &str) {
+    let mut out: Vec<(String, u64)> = Vec::new();
+    for i in 0..v.len() { if v[i].0 != key { out.push((v[i].0.clone(), v[i].1)); } }
+    *v = out;
+}
+
+fn vec_get_count(v: &Vec<(String, u32)>, key: &str) -> u32 {
+    for i in 0..v.len() { if v[i].0 == key { return v[i].1; } }
+    0
+}
+
+fn vec_set_count(v: &mut Vec<(String, u32)>, key: &str, n: u32) {
+    for i in 0..v.len() { if v[i].0 == key { v[i].1 = n; return; } }
+    v.push((key.to_string(), n));
+}
+
+fn vec_remove_count(v: &mut Vec<(String, u32)>, key: &str) {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for i in 0..v.len() { if v[i].0 != key { out.push((v[i].0.clone(), v[i].1)); } }
+    *v = out;
+}
+
+fn arg_value(args: &Vec<String>, name: &str) -> String {
+    for i in 0..args.len() - 1 {
+        if args[i] == name { return args[i + 1].clone(); }
+    }
+    String::new()
+}
+
+fn has_arg(args: &Vec<String>, name: &str) -> bool {
+    for i in 0..args.len() { if args[i] == name { return true; } }
+    false
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() < 7 {
-        eprintln!("usage: watch_win.exe <manifest> <adapterExe> <hostPid> <stopFile> <skipTicks> <buildDir>");
-        return;
+    let manifest_path = arg_value(&args, "-Manifest");
+    let adapter = arg_value(&args, "-Adapter");
+    let build_dir = arg_value(&args, "-BuildDirectory");
+    let stop_file = arg_value(&args, "-StopFile");
+    let state_file = arg_value(&args, "-StateFile");
+    let host_pid_arg = arg_value(&args, "-HostProcessId");
+    let skip_arg = arg_value(&args, "-SkipClaudeStartedThrough");
+    let poll_arg = arg_value(&args, "-PollMs");
+    let activate = has_arg(&args, "-ActivateClaude");
+    if manifest_path.is_empty() { eprintln!("Missing manifest."); std::process::exit(1); }
+    if adapter.is_empty() { eprintln!("Missing adapter."); std::process::exit(1); }
+    if build_dir.is_empty() { eprintln!("Missing build directory."); std::process::exit(1); }
+    let mut poll_ms: u32 = 1000;
+    if !poll_arg.is_empty() {
+        let p: u32 = poll_arg.parse().unwrap_or(0);
+        if p >= 50 && p <= 60000 { poll_ms = p; }
     }
-    let manifest_path = &args[1];
-    let adapter_exe = &args[2];
-    let host_pid: u32 = args[3].parse().unwrap_or(0);
-    let stop_file = &args[4];
-    let skip_ticks: i64 = args[5].parse().unwrap_or(0);
-    let build_dir = &args[6];
-    let activate = args.len() > 7 && args[7] == "-ActivateClaude";
-    let debug = args.len() > 8 && args[8] == "-Debug";
+    let mut host_pid: u32 = 0;
+    if !host_pid_arg.is_empty() { host_pid = host_pid_arg.parse().unwrap_or(0); }
+    let mut skip_ticks: i64 = 0;
+    if !skip_arg.is_empty() { skip_ticks = skip_arg.parse().unwrap_or(0); }
 
-    let manifest = std::fs::read_to_string(manifest_path).unwrap_or_default();
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap_or_default();
+    let version = json_int_field(&manifest, "version");
+    if version != 1 && version != 2 { eprintln!("Unsupported runtime bundle."); std::process::exit(1); }
     let source_exe = json_field(&manifest, "sourceExecutable");
     let payload = json_field(&manifest, "payload");
     let payload_sha = json_field(&manifest, "payloadSha256");
     let marker = json_field(&manifest, "successMarker");
     let catalog = json_field(&manifest, "catalogFile");
     let catalog_sha = json_field(&manifest, "catalogSha256");
-    let source_wide = wide(&source_exe);
+    if source_exe.is_empty() || payload.is_empty() || !is_hex_64(&payload_sha) || !is_marker(&marker) {
+        eprintln!("Unsupported runtime bundle.");
+        std::process::exit(1);
+    }
+    if std::fs::metadata(&payload).is_err() {
+        eprintln!("Runtime payload hash mismatch.");
+        std::process::exit(1);
+    }
+    let payload_bytes = std::fs::read(&payload).unwrap_or_default();
+    if sha256_hex(&payload_bytes) != payload_sha {
+        eprintln!("Runtime payload hash mismatch.");
+        std::process::exit(1);
+    }
+    if version == 2 {
+        if catalog.is_empty() || !is_hex_64(&catalog_sha) { eprintln!("Runtime catalog hash mismatch."); std::process::exit(1); }
+        if std::fs::metadata(&catalog).is_err() { eprintln!("Runtime catalog hash mismatch."); std::process::exit(1); }
+        let catalog_bytes = std::fs::read(&catalog).unwrap_or_default();
+        if sha256_hex(&catalog_bytes) != catalog_sha {
+            eprintln!("Runtime catalog hash mismatch.");
+            std::process::exit(1);
+        }
+    }
+    let _ = std::fs::create_dir_all(&build_dir);
 
     let k32 = unsafe { LoadLibraryExW(wide("kernel32.dll").as_ptr(), 0, 0x800) };
     let u32lib = unsafe { LoadLibraryExW(wide("user32.dll").as_ptr(), 0, 0x800) };
-    let find_window_ex: FindWindowExWFn = unsafe { core::mem::transmute(GetProcAddress(u32lib, b"FindWindowExW\0".as_ptr())) };
-    let get_window_pid: GetWindowThreadProcessIdFn = unsafe { core::mem::transmute(GetProcAddress(u32lib, b"GetWindowThreadProcessId\0".as_ptr())) };
-    let is_visible: IsWindowVisibleFn = unsafe { core::mem::transmute(GetProcAddress(u32lib, b"IsWindowVisible\0".as_ptr())) };
-    let open_process: OpenProcessFn = unsafe { core::mem::transmute(GetProcAddress(k32, b"OpenProcess\0".as_ptr())) };
-    let query_image: QueryFullProcessImageNameWFn = unsafe { core::mem::transmute(GetProcAddress(k32, b"QueryFullProcessImageNameW\0".as_ptr())) };
-    let get_times: GetProcessTimesFn = unsafe { core::mem::transmute(GetProcAddress(k32, b"GetProcessTimes\0".as_ptr())) };
-    let create_process: CreateProcessWFn = unsafe { core::mem::transmute(GetProcAddress(k32, b"CreateProcessW\0".as_ptr())) };
+    let adv = unsafe { LoadLibraryExW(wide("advapi32.dll").as_ptr(), 0, 0x800) };
+    let get_proc: unsafe extern "win64" fn(usize, *const u8) -> usize = GetProcAddress;
+    let win = Win {
+        find_window_ex: dyn_fn(u32lib, "FindWindowExW", get_proc),
+        get_window_pid: dyn_fn(u32lib, "GetWindowThreadProcessId", get_proc),
+        is_visible: dyn_fn(u32lib, "IsWindowVisible", get_proc),
+        get_window: dyn_fn(u32lib, "GetWindow", get_proc),
+        get_window_text: dyn_fn(u32lib, "GetWindowTextW", get_proc),
+        get_foreground: dyn_fn(u32lib, "GetForegroundWindow", get_proc),
+        open_process: dyn_fn(k32, "OpenProcess", get_proc),
+        query_image: dyn_fn(k32, "QueryFullProcessImageNameW", get_proc),
+        get_times: dyn_fn(k32, "GetProcessTimes", get_proc),
+        create_process: dyn_fn(k32, "CreateProcessW", get_proc),
+        terminate_process: dyn_fn(k32, "TerminateProcess", get_proc),
+        create_mutex: dyn_fn(k32, "CreateMutexW", get_proc),
+        release_mutex: dyn_fn(k32, "ReleaseMutex", get_proc),
+        open_process_token: dyn_fn(adv, "OpenProcessToken", get_proc),
+        get_token_info: dyn_fn(adv, "GetTokenInformation", get_proc),
+        convert_sid: dyn_fn(adv, "ConvertSidToStringSidW", get_proc),
+        local_free: dyn_fn(k32, "LocalFree", get_proc),
+        get_tick: dyn_fn(k32, "GetTickCount64", get_proc),
+        get_exit_code: dyn_fn(k32, "GetExitCodeProcess", get_proc),
+        get_system_time: dyn_fn(k32, "GetSystemTime", get_proc),
+    };
 
-    let host_start = proc_start_ticks(open_process, get_times, host_pid);
-    if host_pid > 0 && host_start == 0 { eprintln!("Host process not found."); return; }
+    let host_start = if host_pid > 0 { proc_start_ticks(&win, host_pid) } else { 0 };
+    if host_pid > 0 && host_start == 0 { eprintln!("Host process not found."); std::process::exit(1); }
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let self_elevated = process_elevated(&win, self_pid) == 1;
 
-    let class_w = wide("Chrome_WidgetWin_1");
-    let title_w = wide("Claude");
-    let out_path = format!("{}\\adapter-out.txt", build_dir);
-    let out_path_w = wide(&out_path);
-
-    let mut seen: Vec<String> = Vec::new();
-    let mut attempts: u32 = 0;
-    loop {
-        if std::fs::metadata(stop_file).is_ok() { break; }
-        if host_pid > 0 && proc_start_ticks(open_process, get_times, host_pid) != host_start { break; }
-        Sleep(1000);
-        let mut hwnd = 0usize;
-        let mut probe = 0usize;
+    let started_iso = iso_now(&win);
+    let started_ms = unsafe { (win.get_tick)() };
+    let sid = current_sid(&win);
+    let mut hash_input = String::new();
+    hash_input.push_str(&sid);
+    hash_input.push('|');
+    hash_input.push_str(&source_exe.to_lowercase());
+    let mutex_name = format!("Local\\Claude3pZhRuntime-{}", hex_upper(hash_input.as_bytes()));
+    let mutex = unsafe { (win.create_mutex)(core::ptr::null_mut(), 0, wide(&mutex_name).as_ptr()) };
+    let mut owned = false;
+    if mutex != 0 {
+        let mut tries: u32 = 0;
         loop {
-            probe = unsafe { find_window_ex(0, probe, class_w.as_ptr(), title_w.as_ptr()) };
-            if probe == 0 { break; }
-            if unsafe { is_visible(probe) } != 0 { hwnd = probe; break; }
-        }
-        if debug { println!("DBG hwnd={}", hwnd); }
-        if hwnd == 0 { continue; }
-        let mut pid: u32 = 0;
-        unsafe { get_window_pid(hwnd, &mut pid); }
-        if debug { println!("DBG pid={}", pid); }
-        if pid == 0 { continue; }
-        let h = unsafe { open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if debug { println!("DBG handle={}", h); }
-        if h == 0 { continue; }
-        let mut buf = [0u16; 1024];
-        let mut len: u32 = 1024;
-        let qok = unsafe { query_image(h, 0, buf.as_mut_ptr(), &mut len) };
-        if debug { println!("DBG qok={} len={}", qok, len); }
-        unsafe { CloseHandle(h); }
-        if qok == 0 { continue; }
-        let same = same_path_wide(&buf[..len as usize], &source_wide);
-        if debug { println!("DBG same={}", same); }
-        if !same { continue; }
-        let ticks = proc_start_ticks(open_process, get_times, pid);
-        if debug { println!("DBG ticks={} skip={}", ticks, skip_ticks); }
-        if ticks == 0 { continue; }
-        if debug { println!("DBG host_start={}", host_start); }
-        let key = format!("{}:{}", pid, ticks);
-        if seen.contains(&key) { continue; }
-        if !(ticks > skip_ticks + 10_000_000) { continue; }
-        println!("{{\"state\":\"LoadingLanguage\",\"applicationPid\":{},\"windowKind\":\"main\"}}", pid);
-        let mut cmdline = String::new();
-        cmdline.push_str(&quote_arg(adapter_exe));
-        cmdline.push(' ');
-        cmdline.push_str(&quote_arg(&source_exe));
-        cmdline.push(' ');
-        cmdline.push_str(&quote_arg(&payload));
-        cmdline.push(' ');
-        cmdline.push_str(&payload_sha);
-        cmdline.push(' ');
-        cmdline.push_str(&marker);
-        cmdline.push_str(" 15000");
-        if !catalog.is_empty() {
-            cmdline.push(' ');
-            cmdline.push_str(&quote_arg(&catalog));
-            cmdline.push(' ');
-            cmdline.push_str(&catalog_sha);
-        }
-        cmdline.push_str(&format!(" --watch-target {} {}", pid, ticks));
-        cmdline.push_str(&format!(" --watch-window {} main", hwnd));
-        if activate { cmdline.push_str(" --activate-claude"); }
-
-        let _ = std::fs::remove_file(&out_path);
-        let out_handle = unsafe { CreateFileW(out_path_w.as_ptr(), 0x40000000, 3, core::ptr::null_mut(), 2, 0x80, 0) };
-        unsafe { SetHandleInformation(out_handle, 1, 1); }
-        let mut si = StartupInfoW {
-            cb: 104, _pad0: 0, lp_reserved: core::ptr::null_mut(), lp_desktop: core::ptr::null_mut(), lp_title: core::ptr::null_mut(),
-            dw_x: 0, dw_y: 0, dw_x_size: 0, dw_y_size: 0, dw_x_count_chars: 0, dw_y_count_chars: 0, dw_fill_attribute: 0,
-            dw_flags: 0x100, w_show_window: 0, cb_reserved2: 0, lp_reserved2: core::ptr::null_mut(),
-            h_std_input: 0, h_std_output: out_handle, h_std_error: out_handle,
-        };
-        let mut pi = ProcessInfo { h_process: 0, h_thread: 0, pid: 0, tid: 0 };
-        let mut cmd_w = wide(&cmdline);
-        let created = unsafe { create_process(0usize as *const u16, cmd_w.as_mut_ptr(), core::ptr::null_mut(), core::ptr::null_mut(), 1, CREATE_NO_WINDOW, core::ptr::null_mut(), 0usize as *const u16, &mut si, &mut pi) };
-        let mut output_text = String::new();
-        if created != 0 {
-            unsafe { WaitForSingleObject(pi.h_process, 90000); CloseHandle(pi.h_process); CloseHandle(pi.h_thread); }
-            output_text = std::fs::read_to_string(&out_path).unwrap_or_default();
-        } else {
-            let err = unsafe { GetLastError() };
-            println!("{{\"state\":\"AdapterError\",\"errorKind\":\"CreateProcessFailed\",\"error\":{},\"applicationPid\":{}}}", err, pid);
-        }
-        unsafe { CloseHandle(out_handle); }
-        let json_line = extract_last_json(&output_text);
-        if !json_line.is_empty() { println!("{}", json_line); }
-        let applied = json_line.contains("\"state\":\"Applied\"");
-        if applied {
-            seen.push(key);
-            attempts = 0;
-        } else {
-            attempts += 1;
-            if attempts >= 3 {
-                println!("{{\"state\":\"InjectionSuspended\",\"applicationPid\":{},\"reason\":\"repeated failures\",\"attempt\":{}}}", pid, attempts);
-                break;
-            }
+            let r = unsafe { WaitForSingleObject(mutex, 100) };
+            if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED { owned = true; break; }
+            tries += 1;
+            if host_pid <= 0 || tries >= 60 || !owner_alive(&win, host_pid, host_start) { break; }
         }
     }
+    if !owned {
+        eprintln!("A runtime localization watcher already owns this application.");
+        if mutex != 0 { unsafe { CloseHandle(mutex); } }
+        std::process::exit(1);
+    }
+
+    let report_file = format!("{}\\result.json", build_dir);
+    let mut ctx = Ctx {
+        build_dir: build_dir.clone(), state_file: state_file.clone(), stop_file: stop_file.clone(),
+        host_pid: host_pid, host_start: host_start, skip_ticks: skip_ticks, activate: activate,
+        self_elevated: self_elevated, started_ms: started_ms, started_iso: started_iso.clone(), last_state: String::new(), last_submitted: false,
+        last_pid: 0, last_ticks: String::from("0"), report_file: report_file, win: win,
+    };
+    write_report(&ctx, false);
+
+    let source_wide = wide(&source_exe);
+    let class_w = wide("Chrome_WidgetWin_1");
+    let mut seen: Vec<String> = Vec::new();
+    let mut timed_out: Vec<String> = Vec::new();
+    let mut applied_at: Vec<(String, u64)> = Vec::new();
+    let mut unknown_at: Vec<(String, u64)> = Vec::new();
+    let mut failed_at: Vec<(String, u32)> = Vec::new();
+    let mut observed_process = String::new();
+    let mut suspended = false;
+    let mut elevation_reported = false;
+
+    while !suspended {
+        if !stop_file.is_empty() && std::fs::metadata(&stop_file).is_ok() { break; }
+        if !owner_alive(&ctx.win, host_pid, host_start) { break; }
+
+        // enumerate visible, non-DevTools Chrome_WidgetWin_1 windows
+        let mut all_pids: Vec<u32> = Vec::new();
+        let mut all_wins: Vec<(u32, usize)> = Vec::new();
+        let mut probe: usize = 0;
+        loop {
+            let h = unsafe { (ctx.win.find_window_ex)(0, probe, class_w.as_ptr(), 0usize as *const u16) };
+            if h == 0 { break; }
+            probe = h;
+            if unsafe { (ctx.win.is_visible)(h) } == 0 { continue; }
+            let mut title_buf = [0u16; 2048];
+            let tn = unsafe { (ctx.win.get_window_text)(h, title_buf.as_mut_ptr(), 2048) };
+            let title = wide_to_string(&title_buf, if tn > 0 { tn as usize } else { 0 });
+            if is_devtools_title(&title) { continue; }
+            let mut pid: u32 = 0;
+            unsafe { (ctx.win.get_window_pid)(h, &mut pid); }
+            if pid == 0 { continue; }
+            if !all_pids.contains(&pid) { all_pids.push(pid); }
+            all_wins.push((pid, h));
+        }
+
+        let now = now_ms(&ctx);
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for pi in 0..all_pids.len() {
+            let pid = all_pids[pi];
+            let mut wins: Vec<usize> = Vec::new();
+            for wi in 0..all_wins.len() { if all_wins[wi].0 == pid { wins.push(all_wins[wi].1); } }
+            if wins.is_empty() { continue; }
+            let h = unsafe { (ctx.win.open_process)(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if h == 0 { continue; }
+            let mut ibuf = [0u16; 1024];
+            let mut ilen: u32 = 1024;
+            let qok = unsafe { (ctx.win.query_image)(h, 0, ibuf.as_mut_ptr(), &mut ilen) };
+            unsafe { CloseHandle(h); }
+            if qok == 0 { continue; }
+            if !same_path_wide(&ibuf[..ilen as usize], &source_wide) { continue; }
+            let ticks = proc_start_ticks(&ctx.win, pid);
+            if ticks == 0 { continue; }
+            let mut main_w: usize = 0;
+            for wi in 0..wins.len() {
+                if unsafe { (ctx.win.get_window)(wins[wi], 4) } == 0 { main_w = wins[wi]; break; }
+            }
+            if main_w == 0 { main_w = wins[0]; }
+            let cand = Candidate {
+                pid: pid, ticks: ticks, main: main_w,
+                elevated: process_elevated(&ctx.win, pid) == 1,
+                fresh: ticks > skip_ticks + 10_000_000,
+                windows: wins,
+            };
+            candidates.push(cand);
+        }
+
+        if candidates.len() == 1 {
+            let cand = &candidates[0];
+            let process_key = format!("{}:{}", cand.pid, cand.ticks);
+            let baseline = !cand.fresh && observed_process != process_key;
+            observed_process = process_key.clone();
+            let mut present: Vec<String> = Vec::new();
+            let mut elevation_pending = false;
+            let mut break_windows = false;
+            for wi in 0..cand.windows.len() {
+                let window = cand.windows[wi];
+                let key = format!("{}:{}:{}", cand.pid, cand.ticks, window);
+                vec_push_unique(&mut present, &key);
+                if baseline { vec_push_unique(&mut seen, &key); continue; }
+                if vec_has(&seen, &key) { continue; }
+                if let Some(at) = vec_get_time(&applied_at, &key) {
+                    if now.saturating_sub(at) < 60000 { continue; }
+                }
+                let fails = vec_get_count(&failed_at, &process_key);
+                if fails >= 3 {
+                    if !suspended {
+                        suspended = true;
+                        let extra = format!("\"reason\":\"repeated failures\",\"attempt\":{}", fails);
+                        emit_simple(&mut ctx, "InjectionSuspended", cand.pid, &extra);
+                    }
+                    break_windows = true;
+                    break;
+                }
+                if !target_alive(&ctx.win, cand.pid, cand.ticks) { break_windows = true; break; }
+                if cand.elevated && !ctx.self_elevated { elevation_pending = true; break; }
+                if let Some(us) = vec_get_time(&unknown_at, &key) {
+                    if now.saturating_sub(us) < 3000 { continue; }
+                }
+                let kind = classify_window(&mut ctx, &adapter, &source_exe, cand, window);
+                if kind.is_empty() {
+                    vec_set_time(&mut unknown_at, &key, now);
+                    continue;
+                }
+                vec_remove_time(&mut unknown_at, &key);
+                if !cand.fresh && kind == "main" { vec_push_unique(&mut seen, &key); continue; }
+                if !may_schedule(&ctx, window, cand.pid, &kind) { continue; }
+                if (!stop_file.is_empty() && std::fs::metadata(&stop_file).is_ok()) || !owner_alive(&ctx.win, host_pid, host_start) { break_windows = true; break; }
+                let extra = format!("\"windowKind\":\"{}\"", kind);
+                emit_simple(&mut ctx, "LoadingLanguage", cand.pid, &extra);
+
+                let mut cmdline = String::new();
+                cmdline.push_str(&quote_arg(&adapter));
+                cmdline.push(' ');
+                cmdline.push_str(&quote_arg(&source_exe));
+                cmdline.push(' ');
+                cmdline.push_str(&quote_arg(&payload));
+                cmdline.push(' ');
+                cmdline.push_str(&payload_sha);
+                cmdline.push(' ');
+                cmdline.push_str(&marker);
+                cmdline.push_str(" 15000");
+                if version == 2 {
+                    cmdline.push(' ');
+                    cmdline.push_str(&quote_arg(&catalog));
+                    cmdline.push(' ');
+                    cmdline.push_str(&catalog_sha);
+                }
+                cmdline.push_str(&format!(" --watch-target {} {}", cand.pid, cand.ticks));
+                cmdline.push_str(&format!(" --watch-window {} {}", window, kind));
+                if ctx.activate { cmdline.push_str(" --activate-claude"); }
+                let out_path = format!("{}\\adapter-out.txt", ctx.build_dir);
+                let err_path = format!("{}\\adapter-err.txt", ctx.build_dir);
+                let res = spawn_capture(&ctx.win, &cmdline, &out_path, &err_path, 90000, &stop_file, host_pid, host_start, cand.pid, cand.ticks);
+                let mut submitted = res.stderr.contains("CLAUDE_ZH_SUBMITTING");
+                if !res.cancelled.is_empty() {
+                    let st = res.cancelled.clone();
+                    if st == "AdapterTimeout" && !submitted && !vec_has(&timed_out, &key) {
+                        vec_push_unique(&mut timed_out, &key);
+                        emit_outcome(&mut ctx, "", &st, submitted, cand.pid, &cand.ticks.to_string(), &st);
+                        continue;
+                    }
+                    vec_push_unique(&mut seen, &key);
+                    emit_outcome(&mut ctx, "", &st, submitted, cand.pid, &cand.ticks.to_string(), &st);
+                    continue;
+                }
+                let raw = extract_last_json(&res.stdout);
+                if raw.is_empty() {
+                    let errk = if is_blank(&res.stdout) { "EmptyAdapterOutput" } else { "InvalidAdapterOutput" };
+                    vec_push_unique(&mut seen, &key);
+                    emit_outcome(&mut ctx, "", "AdapterError", submitted, cand.pid, &cand.ticks.to_string(), errk);
+                    continue;
+                }
+                let state = json_field(&raw, "state");
+                if state.is_empty() {
+                    vec_push_unique(&mut seen, &key);
+                    emit_outcome(&mut ctx, "", "AdapterError", submitted, cand.pid, &cand.ticks.to_string(), "InvalidAdapterOutput");
+                    continue;
+                }
+                submitted = submitted || json_bool_field(&raw, "scriptSubmitted");
+                let mut app_pid = cand.pid;
+                let ipid = json_int_field_last(&raw, "applicationPid");
+                if ipid > 0 { app_pid = ipid as u32; }
+                let mut app_ticks = json_field(&raw, "applicationStartTicks");
+                if app_ticks.is_empty() { app_ticks = cand.ticks.to_string(); }
+                if state == "AdapterTimeout" && !submitted && !vec_has(&timed_out, &key) {
+                    vec_push_unique(&mut timed_out, &key);
+                    emit_outcome(&mut ctx, &raw, &state, submitted, app_pid, &app_ticks, "");
+                    continue;
+                }
+                if !is_failure(&state) || submitted {
+                    vec_push_unique(&mut seen, &key);
+                    if state == "Applied" {
+                        vec_set_time(&mut applied_at, &key, now_ms(&ctx));
+                        vec_remove_count(&mut failed_at, &process_key);
+                    }
+                    emit_outcome(&mut ctx, &raw, &state, submitted, app_pid, &app_ticks, "");
+                } else {
+                    let count = vec_get_count(&failed_at, &process_key) + 1;
+                    vec_set_count(&mut failed_at, &process_key, count);
+                    let extra = format!("\"attempt\":{}", count);
+                    emit_simple(&mut ctx, "WaitingForClaude", cand.pid, &extra);
+                }
+            }
+            if elevation_pending {
+                if !elevation_reported {
+                    elevation_reported = true;
+                    let extra = format!("\"applicationStartTicks\":\"{}\"", cand.ticks);
+                    emit_simple(&mut ctx, "ElevationRequired", cand.pid, &extra);
+                }
+                break;
+            }
+            // cleanup per iteration
+            let mut new_seen: Vec<String> = Vec::new();
+            for i in 0..seen.len() { if vec_has(&present, &seen[i]) { new_seen.push(seen[i].clone()); } }
+            seen = new_seen;
+            let mut new_timed: Vec<String> = Vec::new();
+            for i in 0..timed_out.len() { if vec_has(&present, &timed_out[i]) { new_timed.push(timed_out[i].clone()); } }
+            timed_out = new_timed;
+            let mut new_applied: Vec<(String, u64)> = Vec::new();
+            for i in 0..applied_at.len() {
+                let k = applied_at[i].0.clone();
+                if vec_has(&present, &k) && now_ms(&ctx).saturating_sub(applied_at[i].1) < 60000 { new_applied.push((k, applied_at[i].1)); }
+            }
+            applied_at = new_applied;
+            let mut new_unknown: Vec<(String, u64)> = Vec::new();
+            for i in 0..unknown_at.len() {
+                let k = unknown_at[i].0.clone();
+                if vec_has(&present, &k) && now_ms(&ctx).saturating_sub(unknown_at[i].1) < 3000 { new_unknown.push((k, unknown_at[i].1)); }
+            }
+            unknown_at = new_unknown;
+            let mut new_failed: Vec<(String, u32)> = Vec::new();
+            for i in 0..failed_at.len() {
+                if failed_at[i].0 == process_key { new_failed.push((failed_at[i].0.clone(), failed_at[i].1)); }
+            }
+            failed_at = new_failed;
+        }
+        if suspended { break; }
+        Sleep(poll_ms);
+    }
+
+    write_report(&ctx, true);
+    unsafe { (ctx.win.release_mutex)(mutex); CloseHandle(mutex); }
 }
+
