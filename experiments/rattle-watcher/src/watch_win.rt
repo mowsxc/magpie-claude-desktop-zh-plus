@@ -1,0 +1,269 @@
+// Experimental Rattle (Rust dialect) Windows watcher prototype.
+// Uses the community Rattle for Windows x64 port; Windows builds are --unproved.
+#![dialect(Rust)]
+
+use std::os::windows::kernel32::{
+    LoadLibraryExW, GetProcAddress, CreateFileW, ReadFile, GetFileSizeEx,
+    WaitForSingleObject, CloseHandle, SetHandleInformation, Sleep, GetLastError,
+};
+
+#[repr(C)]
+struct StartupInfoW {
+    cb: u32,
+    _pad0: u32,
+    lp_reserved: *mut u16,
+    lp_desktop: *mut u16,
+    lp_title: *mut u16,
+    dw_x: u32,
+    dw_y: u32,
+    dw_x_size: u32,
+    dw_y_size: u32,
+    dw_x_count_chars: u32,
+    dw_y_count_chars: u32,
+    dw_fill_attribute: u32,
+    dw_flags: u32,
+    w_show_window: u16,
+    cb_reserved2: u16,
+    lp_reserved2: *mut u8,
+    h_std_input: usize,
+    h_std_output: usize,
+    h_std_error: usize,
+}
+
+#[repr(C)]
+struct ProcessInfo { h_process: usize, h_thread: usize, pid: u32, tid: u32 }
+
+type FindWindowExWFn = unsafe extern "win64" fn(usize, usize, *const u16, *const u16) -> usize;
+type GetWindowThreadProcessIdFn = unsafe extern "win64" fn(usize, *mut u32) -> u32;
+type IsWindowVisibleFn = unsafe extern "win64" fn(usize) -> i32;
+type OpenProcessFn = unsafe extern "win64" fn(u32, i32, u32) -> usize;
+type QueryFullProcessImageNameWFn = unsafe extern "win64" fn(usize, u32, *mut u16, *mut u32) -> i32;
+type GetProcessTimesFn = unsafe extern "win64" fn(usize, *mut i64, *mut i64, *mut i64, *mut i64) -> i32;
+type CreateProcessWFn = unsafe extern "win64" fn(*const u16, *mut u16, *mut u8, *mut u8, i32, u32, *mut u8, *const u16, *mut StartupInfoW, *mut ProcessInfo) -> i32;
+
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+const TO_DOTNET_TICKS: i64 = 504_911_232_000_000_000;
+
+fn wide(s: &str) -> Vec<u16> {
+    let mut v: Vec<u16> = Vec::new();
+    for c in s.chars() {
+        let mut buf = [0u16; 2];
+        let n = c.encode_utf16(&mut buf).len();
+        for i in 0..n { v.push(buf[i]); }
+    }
+    v.push(0);
+    v
+}
+
+fn ascii_lower_u16(c: u16) -> u16 {
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+fn same_path_wide(a: &[u16], b: &[u16]) -> bool {
+    let mut na = a.len();
+    while na > 0 && a[na - 1] == 0 { na -= 1; }
+    let mut nb = b.len();
+    while nb > 0 && b[nb - 1] == 0 { nb -= 1; }
+    if na != nb { return false; }
+    for i in 0..na {
+        if ascii_lower_u16(a[i]) != ascii_lower_u16(b[i]) { return false; }
+    }
+    true
+}
+
+fn json_field(text: &str, key: &str) -> String {
+    let needle = format!("\"{}\"", key);
+    let pos = match text.find(&needle) { Some(p) => p, None => return String::new() };
+    let rest = &text[pos + needle.len()..];
+    let colon = match rest.find(":") { Some(p) => p, None => return String::new() };
+    let after = rest[colon + 1..].trim_start();
+    if !after.starts_with("\"") { return String::new(); }
+    let bytes = after.as_bytes();
+    let mut out = String::new();
+    let mut i = 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 34 { break; }
+        if b == 92 && i + 1 < bytes.len() {
+            i += 1;
+            let c = bytes[i];
+            if c == 92 || c == 34 { out.push(c as char); }
+            else if c == 47 { out.push('/'); }
+            else if c == 110 { out.push('\n'); }
+            else { out.push(c as char); }
+        } else {
+            out.push(b as char);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn quote_arg(s: &str) -> String {
+    if s.contains(' ') || s.contains('\t') {
+        format!("\"{}\"", s)
+    } else {
+        s.to_string()
+    }
+}
+
+fn extract_last_json(text: &str) -> String {
+    let mut best = String::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('{') && t.ends_with('}') { best = t.to_string(); }
+    }
+    best
+}
+
+fn proc_start_ticks(open_process: OpenProcessFn, get_times: GetProcessTimesFn, pid: u32) -> i64 {
+    let h = unsafe { open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h == 0 { return 0; }
+    let mut creation: i64 = 0;
+    let mut exit: i64 = 0;
+    let mut kernel: i64 = 0;
+    let mut user: i64 = 0;
+    let ok = unsafe { get_times(h, &mut creation, &mut exit, &mut kernel, &mut user) };
+    unsafe { CloseHandle(h); }
+    if ok == 0 { 0 } else { creation + TO_DOTNET_TICKS }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 7 {
+        eprintln!("usage: watch_win.exe <manifest> <adapterExe> <hostPid> <stopFile> <skipTicks> <buildDir>");
+        return;
+    }
+    let manifest_path = &args[1];
+    let adapter_exe = &args[2];
+    let host_pid: u32 = args[3].parse().unwrap_or(0);
+    let stop_file = &args[4];
+    let skip_ticks: i64 = args[5].parse().unwrap_or(0);
+    let build_dir = &args[6];
+    let activate = args.len() > 7 && args[7] == "-ActivateClaude";
+    let debug = args.len() > 8 && args[8] == "-Debug";
+
+    let manifest = std::fs::read_to_string(manifest_path).unwrap_or_default();
+    let source_exe = json_field(&manifest, "sourceExecutable");
+    let payload = json_field(&manifest, "payload");
+    let payload_sha = json_field(&manifest, "payloadSha256");
+    let marker = json_field(&manifest, "successMarker");
+    let catalog = json_field(&manifest, "catalogFile");
+    let catalog_sha = json_field(&manifest, "catalogSha256");
+    let source_wide = wide(&source_exe);
+
+    let k32 = unsafe { LoadLibraryExW(wide("kernel32.dll").as_ptr(), 0, 0x800) };
+    let u32lib = unsafe { LoadLibraryExW(wide("user32.dll").as_ptr(), 0, 0x800) };
+    let find_window_ex: FindWindowExWFn = unsafe { core::mem::transmute(GetProcAddress(u32lib, b"FindWindowExW\0".as_ptr())) };
+    let get_window_pid: GetWindowThreadProcessIdFn = unsafe { core::mem::transmute(GetProcAddress(u32lib, b"GetWindowThreadProcessId\0".as_ptr())) };
+    let is_visible: IsWindowVisibleFn = unsafe { core::mem::transmute(GetProcAddress(u32lib, b"IsWindowVisible\0".as_ptr())) };
+    let open_process: OpenProcessFn = unsafe { core::mem::transmute(GetProcAddress(k32, b"OpenProcess\0".as_ptr())) };
+    let query_image: QueryFullProcessImageNameWFn = unsafe { core::mem::transmute(GetProcAddress(k32, b"QueryFullProcessImageNameW\0".as_ptr())) };
+    let get_times: GetProcessTimesFn = unsafe { core::mem::transmute(GetProcAddress(k32, b"GetProcessTimes\0".as_ptr())) };
+    let create_process: CreateProcessWFn = unsafe { core::mem::transmute(GetProcAddress(k32, b"CreateProcessW\0".as_ptr())) };
+
+    let host_start = proc_start_ticks(open_process, get_times, host_pid);
+    if host_pid > 0 && host_start == 0 { eprintln!("Host process not found."); return; }
+
+    let class_w = wide("Chrome_WidgetWin_1");
+    let title_w = wide("Claude");
+    let out_path = format!("{}\\adapter-out.txt", build_dir);
+    let out_path_w = wide(&out_path);
+
+    let mut seen: Vec<String> = Vec::new();
+    let mut attempts: u32 = 0;
+    loop {
+        if std::fs::metadata(stop_file).is_ok() { break; }
+        if host_pid > 0 && proc_start_ticks(open_process, get_times, host_pid) != host_start { break; }
+        Sleep(1000);
+        let mut hwnd = 0usize;
+        let mut probe = 0usize;
+        loop {
+            probe = unsafe { find_window_ex(0, probe, class_w.as_ptr(), title_w.as_ptr()) };
+            if probe == 0 { break; }
+            if unsafe { is_visible(probe) } != 0 { hwnd = probe; break; }
+        }
+        if debug { println!("DBG hwnd={}", hwnd); }
+        if hwnd == 0 { continue; }
+        let mut pid: u32 = 0;
+        unsafe { get_window_pid(hwnd, &mut pid); }
+        if debug { println!("DBG pid={}", pid); }
+        if pid == 0 { continue; }
+        let h = unsafe { open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if debug { println!("DBG handle={}", h); }
+        if h == 0 { continue; }
+        let mut buf = [0u16; 1024];
+        let mut len: u32 = 1024;
+        let qok = unsafe { query_image(h, 0, buf.as_mut_ptr(), &mut len) };
+        if debug { println!("DBG qok={} len={}", qok, len); }
+        unsafe { CloseHandle(h); }
+        if qok == 0 { continue; }
+        let same = same_path_wide(&buf[..len as usize], &source_wide);
+        if debug { println!("DBG same={}", same); }
+        if !same { continue; }
+        let ticks = proc_start_ticks(open_process, get_times, pid);
+        if debug { println!("DBG ticks={} skip={}", ticks, skip_ticks); }
+        if ticks == 0 { continue; }
+        if debug { println!("DBG host_start={}", host_start); }
+        let key = format!("{}:{}", pid, ticks);
+        if seen.contains(&key) { continue; }
+        if !(ticks > skip_ticks + 10_000_000) { continue; }
+        println!("{{\"state\":\"LoadingLanguage\",\"applicationPid\":{},\"windowKind\":\"main\"}}", pid);
+        let mut cmdline = String::new();
+        cmdline.push_str(&quote_arg(adapter_exe));
+        cmdline.push(' ');
+        cmdline.push_str(&quote_arg(&source_exe));
+        cmdline.push(' ');
+        cmdline.push_str(&quote_arg(&payload));
+        cmdline.push(' ');
+        cmdline.push_str(&payload_sha);
+        cmdline.push(' ');
+        cmdline.push_str(&marker);
+        cmdline.push_str(" 15000");
+        if !catalog.is_empty() {
+            cmdline.push(' ');
+            cmdline.push_str(&quote_arg(&catalog));
+            cmdline.push(' ');
+            cmdline.push_str(&catalog_sha);
+        }
+        cmdline.push_str(&format!(" --watch-target {} {}", pid, ticks));
+        cmdline.push_str(&format!(" --watch-window {} main", hwnd));
+        if activate { cmdline.push_str(" --activate-claude"); }
+
+        let _ = std::fs::remove_file(&out_path);
+        let out_handle = unsafe { CreateFileW(out_path_w.as_ptr(), 0x40000000, 3, core::ptr::null_mut(), 2, 0x80, 0) };
+        unsafe { SetHandleInformation(out_handle, 1, 1); }
+        let mut si = StartupInfoW {
+            cb: 104, _pad0: 0, lp_reserved: core::ptr::null_mut(), lp_desktop: core::ptr::null_mut(), lp_title: core::ptr::null_mut(),
+            dw_x: 0, dw_y: 0, dw_x_size: 0, dw_y_size: 0, dw_x_count_chars: 0, dw_y_count_chars: 0, dw_fill_attribute: 0,
+            dw_flags: 0x100, w_show_window: 0, cb_reserved2: 0, lp_reserved2: core::ptr::null_mut(),
+            h_std_input: 0, h_std_output: out_handle, h_std_error: out_handle,
+        };
+        let mut pi = ProcessInfo { h_process: 0, h_thread: 0, pid: 0, tid: 0 };
+        let mut cmd_w = wide(&cmdline);
+        let created = unsafe { create_process(0usize as *const u16, cmd_w.as_mut_ptr(), core::ptr::null_mut(), core::ptr::null_mut(), 1, CREATE_NO_WINDOW, core::ptr::null_mut(), 0usize as *const u16, &mut si, &mut pi) };
+        let mut output_text = String::new();
+        if created != 0 {
+            unsafe { WaitForSingleObject(pi.h_process, 90000); CloseHandle(pi.h_process); CloseHandle(pi.h_thread); }
+            output_text = std::fs::read_to_string(&out_path).unwrap_or_default();
+        } else {
+            let err = unsafe { GetLastError() };
+            println!("{{\"state\":\"AdapterError\",\"errorKind\":\"CreateProcessFailed\",\"error\":{},\"applicationPid\":{}}}", err, pid);
+        }
+        unsafe { CloseHandle(out_handle); }
+        let json_line = extract_last_json(&output_text);
+        if !json_line.is_empty() { println!("{}", json_line); }
+        let applied = json_line.contains("\"state\":\"Applied\"");
+        if applied {
+            seen.push(key);
+            attempts = 0;
+        } else {
+            attempts += 1;
+            if attempts >= 3 {
+                println!("{{\"state\":\"InjectionSuspended\",\"applicationPid\":{},\"reason\":\"repeated failures\",\"attempt\":{}}}", pid, attempts);
+                break;
+            }
+        }
+    }
+}
