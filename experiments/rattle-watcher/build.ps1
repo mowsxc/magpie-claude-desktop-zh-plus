@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Kit,
     [Parameter(Mandatory = $true)][string]$Output,
     [string]$Source = '',
-    [long]$TableSpace = 4194304
+    [long]$TableSpace = 1048576
 )
 $ErrorActionPreference = 'Stop'
 $kitDir = (Resolve-Path -LiteralPath $Kit).Path

@@ -9,7 +9,7 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File experiments\rattle-watcher\build.ps1 `
     -Kit windows-x64 -Output watch_win.exe
   ```
-  `build.ps1` 直接调用 `rattle.exe build --table-space 4194304`（默认 4 MiB）；kit 自带 `build.cmd` 不传该参数，会用默认 256 MiB 表空间。
+  `build.ps1` 直接调用 `rattle.exe build --table-space 1048576`（默认 1 MiB，实测可用；256 KiB 也可用但余量更小）；kit 自带 `build.cmd` 不传该参数，会用默认 256 MiB 表空间。
 - Windows 目标强制 `--unproved`，无形式证明覆盖。
 
 ## 文件
@@ -23,7 +23,7 @@
 
 CLI 沿用 C#：`-Watch -Manifest -BuildDirectory [-HostProcessId] [-StopFile] [-StateFile] [-SkipClaudeStartedThrough] [-PollMs] [-ActivateClaude]`；仅多一个必需的 `-Adapter <bridge.exe>`（Rattle 看守自身不是 bridge，不能像 C# 那样自调用）。已实现：
 
-1. 清单校验：version 1/2、`payload`/`catalog` 文件存在与纯 Rattle SHA-256 校验、`CLAUDE_ZH_APPLIED_<32hex>` 格式。
+1. 清单校验：version 1/2、`payload`/`catalog` 文件存在与纯 Rattle SHA-256 校验（`CreateFileW`/`ReadFile` 16 KiB 分块流式计算，不整文件读入）、`CLAUDE_ZH_APPLIED_<32hex>` 格式。
 2. 命名 Mutex：`Local\Claude3pZhRuntime-<SHA256(SID|exe小写) 大写十六进制>`，与 C# 同 SID 计算（TOKEN_USER → ConvertSidToStringSidW）；最多等待 6 秒并检查宿主存活，抢占失败写同一 stderr 文案并退出 1。
 3. 宿主进程启动时刻绑定、停止文件、`-PollMs` 50..60000（默认 1000）。
 4. 候选扫描：可见 `Chrome_WidgetWin_1`、排除 DevTools 标题、`QueryFullProcessImageNameW` 匹配 `sourceExecutable`、`GetProcessTimes` 转 .NET ticks、主窗口取首个无 owner 窗口，必须唯一候选。
@@ -46,14 +46,15 @@ CLI 沿用 C#：`-Watch -Manifest -BuildDirectory [-HostProcessId] [-StopFile] [
   - `-SkipClaudeStartedThrough` 覆盖当前会话：baseline 模式 0 次分类/注入，`result.json` state=null。
 - Mutex：与生产 C# 看守同名；宿主存活时约 6 秒后退出 1，文案与 C# 一致。
 - 退出码：缺少清单/非法清单/宿主不存在/互斥占用均为 1。
-- 资源（空闲轮询 1 秒；同一时刻对比生产 C# 看守 20.34 秒）：
-  - 默认 `build.cmd`（256 MiB 表空间）：工作集 24.4 MB，私有提交 329.2 MB，CPU 增量低于 15.6ms 计时粒度（<0.08% 单核）。
-  - `--table-space 16777216`（16 MiB）：工作集 24.3 MB，私有提交 80.7 MB。
-  - `--table-space 4194304`（4 MiB）：工作集 24.3 MB，私有提交 74.7 MB，15 秒内无增长；Applied 注入流程与 3 次失败 `InjectionSuspended` 均正常。
-  - `--table-space 1048576`（1 MiB）：工作集 24.3 MB，私有提交 73.7 MB，测试路径全部正常。
-  - C#：工作集 25→26.2 MB，私有提交 17.8→18.9 MB，CPU +0.547 秒（约 2.7% 单核）。
-  - 原因：Rattle 每个可执行文件默认在 `.data` 预留 256 MiB 的泛型运行表空间（`rattle.exe build --help` 的 `--table-space`），加载即整段计入私有提交。降到 4 MiB 后私有提交从 329.2 MB 降到 74.7 MB（约 −77%）。剩余约 75 MB 中，最小空程序约 27 MB，其余主要是运行时每线程 8 MB 堆块和启动时整读 4.8 MB `catalog.json` 产生的堆峰值。
-  - 结论：Rattle 私有提交不是语言本身必然 300 MB，主要是默认表空间；调小后工作集接近 C#、CPU 更低，但私有提交仍约为 C# 的 4 倍（运行时堆预留），内存占用仍高于 C#。
+- 资源（空闲轮询 1 秒，15~20 秒采样，无增长；CPU 增量均低于 15.6ms 计时粒度，即 <0.08% 单核）：
+  - 初版 `build.cmd`（256 MiB 表空间 + 整文件读取哈希）：工作集 24.4 MB，私有提交 329.2 MB。
+  - 仅 `--table-space 4194304`（4 MiB，整文件哈希）：24.3 MB / 74.7 MB。
+  - + 流式 SHA-256，`--table-space 4194304`：7.2 MB / 45.2 MB。
+  - + 流式 SHA-256，`--table-space 1048576`（当前 `build.ps1` 默认）：**7.2 MB / 42.2 MB**。
+  - + 流式 SHA-256，`--table-space 262144`（256 KiB）：7.2 MB / 41.4 MB。
+  - C# 对照（同机同时段）：工作集 25→26.2 MB，私有提交 17.8→18.9 MB，CPU +0.547 秒（约 2.7% 单核）。
+  - 原因：① Rattle 默认在 `.data` 预留 256 MiB 泛型运行表空间，加载即计入私有提交；② 原实现 `std::fs::read` 整读 4.8 MB `catalog.json` 再复制一份做 SHA-256，触发运行时多块 8 MB 堆。两项处理后私有提交从 329.2 MB 降到 42.2 MB（−87.2%），工作集从 24.4 MB 降到 7.2 MB（−70.5%）。
+  - 剩余下限：加载 `user32.dll` 的 Rattle 进程空程序约 41 MB 私有提交（运行时每线程 8 MB 堆块决定）；当前看守已接近该下限。C# 私有提交更低（18.9 MB），但工作集和 CPU 高于本版 Rattle：Rattle 7.2 MB 工作集 vs C# 26.2 MB，CPU <0.08% vs 2.7% 单核。
 - 测试后已恢复生产 C# 看守，Claude 由生产看守重新注入并显示已汉化（`autoApply=true`, `Applied`）。
 
 ## 已知差异 / 边界
