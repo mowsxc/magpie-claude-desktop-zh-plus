@@ -2,3 +2,4 @@
 scripts/*.ps1 binary
 integrations/windows-runtime/*.cs text eol=crlf
 windows-runtime/*.cs text eol=crlf
+integrations/rattle-watcher/*.exe binary

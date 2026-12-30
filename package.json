@@ -22,7 +22,8 @@
     "ui",
     "README.md",
     "LICENSE.zh-upstream",
-    "icon.png"
+    "icon.png",
+    "integrations/rattle-watcher"
   ],
   "keywords": [
     "magpie",
