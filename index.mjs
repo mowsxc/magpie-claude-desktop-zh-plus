@@ -64,6 +64,9 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   let uiLastError = null;
   let uiInfo = null;
   let injector = null;
+  let manualAttachCandidate = null;
+  let manualAttachAbort = null;
+  let manualAttachGeneration = 0;
   const hosted = typeof input.directory === 'string' && path.isAbsolute(input.directory);
   const cdpWatcherSupported = process.platform === 'darwin' || process.platform === 'linux';
   const autoApplySupported = process.platform === 'win32' || cdpWatcherSupported;
@@ -94,6 +97,17 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   }
   function cdpAttached() { return !!(injector?.status().attached || cdpWatcher?.status().attached); }
 
+  function detachManualInjector() {
+    manualAttachGeneration += 1;
+    manualAttachAbort?.abort();
+    manualAttachAbort = null;
+    try { manualAttachCandidate?.detach(); } catch { /* socket 已关闭 */ }
+    manualAttachCandidate = null;
+    const current = injector;
+    injector = null;
+    try { current?.detach(); } catch { /* socket 已关闭 */ }
+  }
+
   function refreshUi() {
     try {
       const config = getConfig();
@@ -111,26 +125,37 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   }
 
   async function attachManualCdp(config, info = uiInfo) {
-    if (injector) injector.detach();
-    injector = createInjector({
+    detachManualInjector();
+    const generation = manualAttachGeneration;
+    const candidate = createInjector({
       locale: config.ui.locale,
       log,
       getResponses: () => buildResponses({ directory, locale: getConfig().ui.locale, packageDir: findClaudePackage() })
     });
+    const controller = new AbortController();
+    manualAttachCandidate = candidate;
+    manualAttachAbort = controller;
     const endpoint = `http://127.0.0.1:${config.ui.debugPort}/json/version`;
     try {
-      const response = await fetch(endpoint, { signal: AbortSignal.timeout(5000) });
+      const response = await fetch(endpoint, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]) });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const version = await response.json();
       if (!version.webSocketDebuggerUrl) throw new Error('调试端口没有 webSocketDebuggerUrl');
       const wsUrl = new URL(version.webSocketDebuggerUrl);
       if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(wsUrl.hostname.toLowerCase())) throw new Error('CDP WebSocket 地址不是本机地址');
-      await injector.attach(wsUrl.toString());
-      const status = injector.status();
+      if (generation !== manualAttachGeneration) { candidate.detach(); return { attached: false, cancelled: true, endpoint, info }; }
+      await candidate.attach(wsUrl.toString(), { signal: controller.signal });
+      if (generation !== manualAttachGeneration) { candidate.detach(); return { attached: false, cancelled: true, endpoint, info }; }
+      if (manualAttachCandidate === candidate) manualAttachCandidate = null;
+      if (manualAttachAbort === controller) manualAttachAbort = null;
+      injector = candidate;
+      const status = candidate.status();
       return { attached: true, state: status.fulfilled > 0 ? 'Applied' : 'Connected', endpoint, info, injector: status };
     } catch (error) {
-      injector.detach();
-      injector = null;
+      candidate.detach();
+      if (manualAttachCandidate === candidate) manualAttachCandidate = null;
+      if (manualAttachAbort === controller) manualAttachAbort = null;
+      if (generation !== manualAttachGeneration) return { attached: false, cancelled: true, endpoint, info };
       throw new Error(`连不上调试端口 ${config.ui.debugPort}：${error.message}。需要用 --remote-debugging-port 启动 Claude 才会生效。`);
     }
   }
@@ -144,16 +169,15 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   }
 
   function syncAutoApply() {
+    detachManualInjector();
     if (!hosted) return;
     const { ui } = getConfig();
     if (!ui.enabled || !ui.autoApply) {
       autoApply.stop(); cdpWatcher?.stop();
-      injector?.detach(); injector = null;
       return;
     }
     if (cdpWatcherSupported) {
       autoApply.stop();
-      injector?.detach(); injector = null;
       cdpWatcher.start();
       return;
     }
@@ -472,7 +496,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
         if (action === 'prepare') return text(refreshUi());
         if (action === 'detach') {
           cdpWatcher?.stop();
-          injector?.detach(); injector = null;
+          detachManualInjector();
           return text({ attached: false, watcherRunning: false });
         }
         if (action === 'apply') {
@@ -595,7 +619,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
         description: '打开或关闭本机控制台（只监听 127.0.0.1 的网页）。open 返回带一次性令牌的地址，用浏览器打开；令牌随控制台重启而变，不要转发给别人。',
         args: { type: 'object', properties: { action: { type: 'string', enum: ['open', 'stop'] } }, additionalProperties: false },
         execute: async ({ action = 'open' } = {}) => {
-          if (action === 'stop') { session.retire(); autoApply.stop(); cdpWatcher?.stop(); injector?.detach(); injector = null; await dashboard.stop(); return text({ running: false }); }
+          if (action === 'stop') { session.retire(); autoApply.stop(); cdpWatcher?.stop(); detachManualInjector(); await dashboard.stop(); return text({ running: false }); }
           const url = await openDashboard();
           syncAutoApply();
           return text({ running: true, url, note: '用浏览器打开这个地址；令牌只在此地址里，页面会把它从地址栏抹掉。' });

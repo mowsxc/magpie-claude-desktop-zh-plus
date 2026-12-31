@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCdpWatcher } from '../lib/cdp-watcher.mjs';
+import { connectCdp } from '../lib/cdp.mjs';
 
 function fixture({ initialPort = 9229, attachGate = null } = {}) {
   let config = { ui: { enabled: true, autoApply: true, debugPort: initialPort, locale: 'zh-Hans' } };
@@ -107,4 +108,24 @@ test('stop 使正在进行的 CDP attach 失效并清理迟到连接', async () 
   assert.equal(f.watcher.status().running, false);
   assert.equal(f.watcher.status().attached, false);
   assert.equal(f.instances[0].closed, true);
+});
+
+test('CDP WebSocket 尚在连接时 AbortSignal 会关闭 socket 并取消连接', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  let closed = false;
+  class PendingWebSocket {
+    addEventListener() {}
+    close() { closed = true; }
+  }
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: PendingWebSocket });
+  try {
+    const controller = new AbortController();
+    const pending = connectCdp('ws://127.0.0.1:9229/devtools/browser/test', { signal: controller.signal });
+    controller.abort();
+    await assert.rejects(pending, /已取消/);
+    assert.equal(closed, true);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'WebSocket', original);
+    else delete globalThis.WebSocket;
+  }
 });
