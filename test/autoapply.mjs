@@ -102,7 +102,7 @@ test('不同宿主 PID 并发回收死锁文件时仅一个实例获得 owner', 
   const marker = path.join(directory, 'watch-starts.log');
   fs.writeFileSync(path.join(directory, 'autoload.lock'), `2147483647:${'a'.repeat(32)}`);
   const moduleUrl = new URL('../lib/autoapply.mjs', import.meta.url).href;
-  const childScript = `
+  const childScript = (lockName) => `
     import fs from 'node:fs';
     import path from 'node:path';
     import { createAutoApply } from ${JSON.stringify(moduleUrl)};
@@ -110,6 +110,7 @@ test('不同宿主 PID 并发回收死锁文件时仅一个实例获得 owner', 
     const marker = ${JSON.stringify(marker)};
     const auto = createAutoApply({
       directory,
+      lockName: ${JSON.stringify(lockName)},
       getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
       log: () => {},
       close: async () => {},
@@ -127,8 +128,9 @@ test('不同宿主 PID 并发回收死锁文件时仅一个实例获得 owner', 
   `;
   const children = [];
   try {
-    children.push(spawn(process.execPath, ['--input-type=module', '-e', childScript], { stdio: 'ignore', windowsHide: true }));
-    children.push(spawn(process.execPath, ['--input-type=module', '-e', childScript], { stdio: 'ignore', windowsHide: true }));
+    const lockNames = process.platform === 'win32' ? ['Autoload.lock', 'autoload.lock'] : ['autoload.lock', 'autoload.lock'];
+    children.push(spawn(process.execPath, ['--input-type=module', '-e', childScript(lockNames[0])], { stdio: 'ignore', windowsHide: true }));
+    children.push(spawn(process.execPath, ['--input-type=module', '-e', childScript(lockNames[1])], { stdio: 'ignore', windowsHide: true }));
     await until(() => fs.existsSync(marker), 10000);
     await wait(250);
     const starts = fs.readFileSync(marker, 'utf8').trim().split(/\r?\n/).filter(Boolean);
