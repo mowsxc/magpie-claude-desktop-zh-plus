@@ -138,6 +138,7 @@
     let label = '已关闭';
     if (ui.enabled) {
       if (ui.lastError) { kind = 'bad'; label = '译文出错'; }
+      else if (ui.cdpWatcherSupported) { kind = auto.attached ? 'ok' : 'warn'; label = auto.attached ? 'CDP 已连接' : auto.running ? '等待 CDP' : '未运行'; }
       else { kind = auto.level ?? 'idle'; label = auto.label ?? '未运行'; }
     }
     setBadge($('ui-badge'), kind, label);
@@ -177,11 +178,11 @@
 
   const uiApply = $('ui-apply');
   uiApply.addEventListener('click', guard(async () => {
-    if (needConfirm(uiApply, '注入会短暂打开窗口并弹一次文件框，期间请勿操作。再点一次开始。')) return;
+    if (needConfirm(uiApply, '应用中文译文；Windows 注入可能会操作窗口，macOS/Linux 需要 CDP 调试端口。再点一次开始。')) return;
     await busy(uiApply, '正在应用…', async () => {
       const result = await callJson('claude_zh_plus_ui', { action: 'apply', confirm: 'apply' });
       const state = result?.state;
-      say(state === 'Applied' ? '汉化已应用' : '注入结果：' + (state ?? '未知') + (result?.error ? '（' + result.error + '）' : ''), state !== 'Applied');
+      say(state === 'Applied' ? '汉化已应用' : state === 'Connected' ? 'CDP 已连接，等待译文请求' : '注入结果：' + (state ?? '未知') + (result?.error ? '（' + result.error + '）' : ''), state !== 'Applied' && state !== 'Connected');
       await refreshStatus();
     })();
   }));
