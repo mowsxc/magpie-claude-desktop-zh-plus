@@ -451,7 +451,9 @@ public static class RuntimeConsoleBridge {
             try { dialogStart=Process.GetProcessById(dialogPid).StartTime.ToUniversalTime().Ticks; }
             catch { Thread.Sleep(100); continue; }
             if(foreground==handle && observedVerified && (dialogPid!=pickerForegroundPid || dialogStart!=observedStart))return "CatalogDialogIdentityChanged";
+            try {
             var root=AutomationElement.FromHandle(handle);
+            if(root==null) { catalogDialogState="WaitingForControls"; Thread.Sleep(100); continue; }
             AutomationElement filename=null,open=null;
             IntPtr nativeOpen=GetDlgItem(handle,1);
             if(!NativeOpenButton(handle,nativeOpen,dialogPid))nativeOpen=IntPtr.Zero;
@@ -500,7 +502,7 @@ public static class RuntimeConsoleBridge {
                     if(value.Current.IsReadOnly)return "CatalogFileNameNotEditable";
                     value.SetValue(catalog);
                     if(value.Current.Value!=catalog)return "CatalogFileNameNotVerified";
-                } catch(ElementNotAvailableException) { return "CatalogDialogIdentityChanged"; }
+                } catch(ElementNotAvailableException) { throw; }
                 if(!DialogIdentity(handle,process,exe,started,dialogPid,dialogStart))return "CatalogDialogIdentityChanged";
             }
             catalogDialogState="OpenRequested";
@@ -516,6 +518,13 @@ public static class RuntimeConsoleBridge {
             try { ((InvokePattern)invokeObject).Invoke(); catalogDialogState=foregroundMode?"Selected":"SelectedBackground"; }
             catch(ElementNotAvailableException) { catalogDialogState="OpenOutcomePending"; }
             return null;
+            } catch(ElementNotAvailableException) {
+                // 冷启动时 #32770 已出现，但 UIA 提供者可能尚未就绪或正在重建。
+                // 打开动作尚未提交前都可以安全重试，避免把首启误判为元素异常。
+                catalogDialogState="WaitingForControls";
+                Thread.Sleep(100);
+                continue;
+            }
         }
         return catalogDialogState=="Waiting"?"CatalogDialogNotAvailable":catalogDialogState;
     }

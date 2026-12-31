@@ -32,3 +32,12 @@ test('背景选择只在确认唯一新文件框后执行，并保持身份复�
   assert.match(background, /if\(!NativeOpenButton\(handle,nativeOpen,dialogPid\)\)return "CatalogOpenIdentityChanged";/, '点击前复核打开按钮身份');
   assert.match(background, /PostMessage\(nativeOpen,0x00F5,IntPtr\.Zero,IntPtr\.Zero\)/, '原生按钮用 BM_CLICK');
 });
+
+test('冷启动文件框：UIA 控件尚未就绪时重试，不把元素异常当最终失败', () => {
+  const select = bridge.match(/static string SelectCatalog\([\s\S]*?\n    static bool Same\(/);
+  assert.ok(select, '存在 SelectCatalog');
+  const body = select[0];
+  assert.match(body, /catch\(ElementNotAvailableException\)\s*\{\s*\/\/[\s\S]*?catalogDialogState="WaitingForControls";\s*Thread\.Sleep\(100\);\s*continue;\s*\}/, '控件发现阶段捕获 ElementNotAvailableException 后继续重试');
+  assert.match(body, /if\(root==null\)\s*\{\s*catalogDialogState="WaitingForControls";\s*Thread\.Sleep\(100\);\s*continue;\s*\}/, 'FromHandle 返回空时也重试');
+  assert.match(body, /catch\(ElementNotAvailableException\)\s*\{\s*throw;\s*\}/, '后台填充期间元素失效交给外层重试');
+});
