@@ -7,7 +7,7 @@ import { stateDirectory } from './lib/paths.mjs';
 import { createLogger } from './lib/log.mjs';
 import { createConfigStore } from './lib/config.mjs';
 import { createConsole } from './lib/console.mjs';
-import { syncCatalogs, buildResponses, findClaudePackage, cleanCatalogDir, isClaudePackageDir } from './lib/catalog.mjs';
+import { syncCatalogs, buildResponses, findClaudePackage, cleanCatalogDir, isClaudePackageDir, claudePackageForExecutable, claudeExecutablePath } from './lib/catalog.mjs';
 import { createInjector } from './lib/injector.mjs';
 import { prepareBundle, runInjection } from './lib/automation.mjs';
 import { createSessionPublisher } from './lib/session.mjs';
@@ -20,6 +20,13 @@ export function normalizeVersion(value) {
   const m = String(value ?? '').match(/\d+(?:\.\d+){2,3}/)?.[0];
   if (!m) return null;
   return m.split('.').map(Number).slice(0, 3).join('.');
+}
+
+function pathWithin(root, candidate) {
+  if (!root || !candidate) return false;
+  const base = path.resolve(String(root)).replace(/[\\/]+$/, '').toLowerCase();
+  const file = path.resolve(String(candidate)).toLowerCase();
+  return file === base || file.startsWith(base + path.sep);
 }
 
 export function shouldAutoApply(paths, copyRoot) {
@@ -41,7 +48,7 @@ export function shouldAutoApply(paths, copyRoot) {
     // package check so copy-only mode never starts the injection watcher.
     if (isCopyPath(p)) return false;
     const lower = normalize(p);
-    return lower.includes('\\windowsapps\\') || isClaudePackageDir(path.dirname(path.dirname(String(p))));
+    return lower.includes('\\windowsapps\\') || !!claudePackageForExecutable(p) || isClaudePackageDir(path.dirname(path.dirname(String(p))));
   });
   return !(copyRunning && !officialRunning);
 }
@@ -57,6 +64,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   let uiInfo = null;
   let injector = null;
   const hosted = typeof input.directory === 'string' && path.isAbsolute(input.directory);
+  const autoApplySupported = process.platform === 'win32';
 
   function refreshUi() {
     try {
@@ -84,6 +92,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
 
   function syncAutoApply() {
     if (!hosted) return;
+    if (!autoApplySupported) { autoApply.stop(); return; }
     const { ui } = getConfig();
     if (!ui.enabled || !ui.autoApply) { autoApply.stop(); return; }
     if (shouldAutoApply(runningClaudePaths(), copyZh.patchedApp())) autoApply.start();
@@ -91,14 +100,14 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
   }
 
   async function autoRebuildCopy() {
-    if (!hosted) return;
+    if (!hosted || !autoApplySupported) return;
     let state;
     try { state = copyZh.status(); } catch { return; }
     if (!state.stale || !state.copy.exists || !state.install?.package) return;
     const paths = runningClaudePaths();
     const copyRoot = String(copyZh.patchedApp()).toLowerCase();
-    const copyRunning = paths.some((p) => String(p).toLowerCase().startsWith(copyRoot));
-    const officialRunning = paths.some((p) => isClaudePackageDir(path.dirname(path.dirname(String(p)))));
+    const copyRunning = paths.some((p) => pathWithin(copyRoot, p));
+    const officialRunning = paths.some((p) => !pathWithin(copyRoot, p) && !!claudePackageForExecutable(p));
     if (copyRunning) {
       log('copy-autobuild-deferred', '中文副本正在运行，跳过本次重建');
       return;
@@ -134,6 +143,9 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     if (!copyMode && autoState.last?.state === 'ElevationRequired') return { level: 'warn', text: '检测到管理员权限的 Claude，正在请求管理员授权', action: null };
     if (!copyMode && config.ui.enabled && autoState.last && autoState.last.state !== 'Applied' && autoState.last.state !== 'InjectionSuspended' && autoState.last.label !== 'persisted') return { level: 'bad', text: '上次注入失败，点「一键修复」重试', action: 'repair' };
     if (!copyMode && autoState.last?.state === 'InjectionSuspended') return { level: 'warn', text: '已暂停注入，等待下次 Claude 窗口', action: null };
+    if (!copyMode && !autoApplySupported) return activeMode === 'inject'
+      ? { level: 'ok', text: '已通过 CDP attach 注入当前窗口', action: null }
+      : { level: 'warn', text: '已发现 Claude；以调试端口启动后使用 CDP attach，默认自动看守仅支持 Windows', action: null };
     if (copyState.stale) return { level: 'warn', text: '官方版本已更新，建议重建中文副本', action: 'copy-build' };
     if (!copyMode && config.ui.enabled && config.ui.autoApply && !autoState.running) return { level: 'warn', text: '自动汉化守护未运行，点「一键修复」恢复', action: 'repair' };
     if (!copyMode && config.ui.enabled && autoState.standby) return { level: 'warn', text: '守护处于备用，另一个宿主持有锁', action: null };
@@ -147,9 +159,9 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const config = getConfig();
     const paths = runningClaudePaths();
     const copyRoot = String(copyZh.patchedApp()).toLowerCase();
-    const copyRunning = paths.some((p) => String(p).toLowerCase().startsWith(copyRoot));
-    const officialRunning = paths.some((p) => isClaudePackageDir(path.dirname(path.dirname(String(p)))));
-    const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning ? 'inject' : 'standby';
+    const copyRunning = paths.some((p) => pathWithin(copyRoot, p));
+    const officialRunning = paths.some((p) => !pathWithin(copyRoot, p) && !!claudePackageForExecutable(p));
+    const activeMode = copyRunning && !officialRunning ? 'copy' : officialRunning || injector?.status().attached ? 'inject' : 'standby';
     const copyState = copyZh.status();
     const autoState = autoApply.status();
     return {
@@ -162,6 +174,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       ui: {
         enabled: config.ui.enabled,
         autoApply: config.ui.autoApply,
+        autoApplySupported,
         locale: config.ui.locale,
         debugPort: config.ui.debugPort,
         info: uiInfo,
@@ -196,13 +209,18 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const copyState = copyZh.status();
     const copyRunning = !!copyState.copy?.running;
     const paths = runningClaudePaths();
-    const officialRunning = paths.some((p) => isClaudePackageDir(path.dirname(path.dirname(String(p)))));
-    const anyRunning = copyRunning || officialRunning || (pkg ? (await listClaudeMains(path.join(pkg, 'app', 'Claude.exe'))).length > 0 : false);
-    const runningHint = config.ui.enabled && config.ui.autoApply ? 'Claude 没有在运行，启动后会自动汉化' : 'Claude 没有在运行，手动启动后可点「立即注入」';
-    const runningDetail = copyRunning && !officialRunning ? '中文副本运行中' : anyRunning ? `${paths.length || 1} 个主进程` : runningHint;
+    const copyRoot = String(copyZh.patchedApp()).toLowerCase();
+    const officialRunning = paths.some((p) => !pathWithin(copyRoot, p) && !!claudePackageForExecutable(p));
+    const executable = claudeExecutablePath(pkg);
+    const attached = !!injector?.status().attached;
+    const anyRunning = copyRunning || officialRunning || attached || (autoApplySupported && executable ? (await listClaudeMains(executable)).length > 0 : false);
+    const runningHint = autoApplySupported
+      ? config.ui.enabled && config.ui.autoApply ? 'Claude 没有在运行，启动后会自动汉化' : 'Claude 没有在运行，手动启动后可点「立即注入」'
+      : 'macOS/Linux 使用 CDP attach 时，请先以 --remote-debugging-port 启动 Claude';
+    const runningDetail = copyRunning && !officialRunning ? '中文副本运行中' : attached ? '已连接调试端口' : anyRunning ? `${paths.length || 1} 个主进程` : runningHint;
     add('running', 'Claude 运行', anyRunning ? 'ok' : 'warn', runningDetail);
     const claudeProcesses = listClaudeProcessesSync();
-    const elevatedClaude = claudeProcesses.some((entry) => entry.elevated && isClaudePackageDir(path.dirname(path.dirname(entry.path))));
+    const elevatedClaude = autoApplySupported && claudeProcesses.some((entry) => entry.elevated && !!claudePackageForExecutable(entry.path));
     add('elevation', '管理员权限', elevatedClaude ? 'warn' : 'ok',
       elevatedClaude ? 'Claude 以管理员身份运行，注入需要管理员权限的辅助进程（会弹一次 UAC 授权）' : 'Claude 运行权限正常',
       elevatedClaude ? '点「一键修复」并允许管理员授权；或在插件控制台里授权' : undefined);
@@ -252,9 +270,15 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const steps = [];
     const step = (name, ok, detail = '') => steps.push({ name, ok, detail });
 
+    if (!autoApplySupported) {
+      const info = refreshUi();
+      step('跨平台注入', false, info.error ?? '请使用「管理界面汉化」的 CDP attach，并以 --remote-debugging-port 启动 Claude');
+      return { steps };
+    }
+
     const paths = runningClaudePaths();
     const copyRoot = String(copyZh.patchedApp()).toLowerCase();
-    const copyRunning = paths.some((p) => { const l = String(p).toLowerCase(); return l.startsWith(copyRoot) && (l.slice(copyRoot.length) === '' || l.slice(copyRoot.length).startsWith('\\') || l.slice(copyRoot.length).startsWith('/')); });
+    const copyRunning = paths.some((p) => pathWithin(copyRoot, p));
     if (copyRunning) {
       // 副本模式启动即中文，不经过注入；只同步译文并提示重建。
       let info = refreshUi();
@@ -300,7 +324,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       execute: async () => text(snapshot())
     },
     claude_zh_plus_toggle: {
-      description: '一键开关界面汉化：开启后立即注入并随 Claude 启动自动注入，关闭后停止自动注入。需先征得用户同意，并把 confirm 设为 "toggle"。',
+      description: '一键开关界面汉化：Windows 可立即注入并启用自动看守；macOS/Linux 可准备译文后用 CDP attach。关闭会停止自动注入。需先征得用户同意，并把 confirm 设为 "toggle"。',
       args: { type: 'object', properties: { on: { type: 'boolean' }, confirm: { type: 'string' } }, required: ['on'], additionalProperties: false },
       execute: async ({ on, confirm }) => {
         confirmed(confirm, 'toggle');
@@ -314,6 +338,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
         }
         const info = refreshUi();
         if (info.error) throw new Error(`译文还没准备好：${info.error}。到「诊断」点一键修复。`);
+        if (!autoApplySupported) return text({ on, note: '译文已准备好；当前平台请通过 CDP attach 连接已使用 --remote-debugging-port 启动的 Claude，默认自动看守仅支持 Windows' });
         autoApply.applyNow({ attempts: 3 }).catch((error) => log('inject-error', 'toggle', error?.message ?? String(error)));
         return text({ on, note: '界面汉化已开启，正在向当前 Claude 窗口注入；之后每次启动 Claude 都会自动汉化' });
       }
@@ -324,7 +349,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       execute: async () => text(await diagnose())
     },
     claude_zh_plus_repair: {
-      description: '关闭残留开发者工具窗口、重新准备译文并注入。会短暂操作 Claude 窗口，需确认并把 confirm 设为 "repair"。',
+      description: 'Windows 关闭残留开发者工具窗口、重试注入；macOS/Linux 提示使用 CDP attach。需确认并把 confirm 设为 "repair"。',
       args: { type: 'object', properties: { confirm: { type: 'string' } }, additionalProperties: false },
       execute: async ({ confirm } = {}) => {
         confirmed(confirm, 'repair');
@@ -332,7 +357,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       }
     },
     claude_zh_plus_ui: {
-      description: '管理界面汉化：sync 从已校验的译文缓存复制中文；prepare 校验并准备回包；apply 立即向当前 Claude 窗口注入译文（会先关掉残留的开发者工具窗口，会短暂操作窗口，需要用户确认）；status 查看状态。CDP attach/detach 为高级选项，商店版 Claude 通常不支持调试端口。',
+      description: '管理界面汉化：sync 从已校验的译文缓存复制中文；prepare 校验译文；apply 使用 Windows 自动注入看守；macOS/Linux 可用 attach/detach 连接以 --remote-debugging-port 启动的 Claude；status 查看状态。',
       args: {
         type: 'object',
         properties: { action: { type: 'string', enum: ['sync', 'prepare', 'apply', 'attach', 'status', 'detach'] }, confirm: { type: 'string' } },
@@ -347,6 +372,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
         if (action === 'apply') {
           confirmed(confirm, 'apply');
           if (!config.ui.enabled) throw new Error('ui.enabled 为 false；先打开界面汉化开关');
+          if (!autoApplySupported) throw new Error('当前平台的默认注入看守尚未适配；请用 --remote-debugging-port 启动 Claude 后执行 attach');
           const info = refreshUi();
           if (info.error) throw new Error(info.error);
           const result = await autoApply.applyNow({ attempts: 3 });
@@ -374,7 +400,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
             throw new Error(`连不上调试端口 ${config.ui.debugPort}：${error.message}。需要用 --remote-debugging-port 启动 Claude 才会生效。`);
           }
         }
-        return text({ enabled: config.ui.enabled, locale: config.ui.locale, info: uiInfo, lastError: uiLastError, injector: injector?.status() ?? null, auto: autoApply.status() });
+        return text({ enabled: config.ui.enabled, locale: config.ui.locale, info: uiInfo, lastError: uiLastError, injector: injector?.status() ?? null, auto: autoApply.status(), autoApplySupported });
       }
     },
     claude_zh_plus_copy: {
@@ -382,6 +408,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       args: { type: 'object', properties: { action: { type: 'string', enum: ['status', 'build', 'launch', 'remove'] }, confirm: { type: 'string' } }, required: ['action'], additionalProperties: false },
       execute: async ({ action, confirm }) => {
         if (action === 'status') return text(copyZh.status());
+        if (!autoApplySupported) throw new Error('中文副本模式目前仅支持 Windows');
         if (action !== 'launch') confirmed(confirm, action);
         if (action === 'build') {
           autoApply.stop();

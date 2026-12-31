@@ -6,9 +6,17 @@ import { test } from 'node:test';
 import { ClaudeZhPlus as plugin } from '../index.mjs';
 import { createRequire } from 'node:module';
 import { createConfigStore } from '../lib/config.mjs';
+import { appSupportDirectory } from '../lib/paths.mjs';
 const require = createRequire(import.meta.url);
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-'));
+
+test('状态目录默认值遵循 Windows、macOS 和 XDG 路径约定', () => {
+  assert.equal(appSupportDirectory('win32', { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }, 'C:\\Users\\u'), 'C:\\Users\\u\\AppData\\Local');
+  assert.equal(appSupportDirectory('darwin', {}, '/Users/u'), '/Users/u/Library/Application Support');
+  assert.equal(appSupportDirectory('linux', {}, '/home/u'), '/home/u/.config');
+  assert.equal(appSupportDirectory('linux', { XDG_CONFIG_HOME: '/mnt/profile/config' }, '/home/u'), '/mnt/profile/config');
+});
 
 test('旧 zh-Hant 配置迁移到 zh-Hans 并保留其他设置', () => {
   const dir = tmp();

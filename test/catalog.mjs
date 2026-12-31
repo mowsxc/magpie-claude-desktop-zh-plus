@@ -6,13 +6,77 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { loadVerified, buildResponses, syncCatalogs, checkLocale, cleanCatalogDir } from '../lib/catalog.mjs';
+import { loadVerified, buildResponses, syncCatalogs, checkLocale, cleanCatalogDir, findClaudePackage, isClaudePackageDir, claudeResourcesPath, claudeExecutablePath, readBundledShell } from '../lib/catalog.mjs';
 import { readAsarFile, readAsarFiles, readAsarHeader, listAsarDir } from '../lib/asar.mjs';
 
 const require = createRequire(import.meta.url);
 
 const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-cat-'));
+
+function makePlatformInstall(root, platform) {
+  const executable = platform === 'win32'
+    ? path.join(root, 'app', 'Claude.exe')
+    : platform === 'darwin'
+      ? path.join(root, 'Contents', 'MacOS', 'Claude')
+      : path.join(root, 'claude-desktop');
+  const resources = platform === 'win32'
+    ? path.join(root, 'app', 'resources')
+    : platform === 'darwin'
+      ? path.join(root, 'Contents', 'Resources')
+      : path.join(root, 'resources');
+  fs.mkdirSync(path.dirname(executable), { recursive: true });
+  fs.mkdirSync(resources, { recursive: true });
+  fs.writeFileSync(executable, 'fixture');
+  fs.writeFileSync(path.join(resources, 'app.asar'), 'fixture');
+  return { executable, resources };
+}
+
+test('Claude 安装发现：Store 与下载版 MSIX 的发布者后缀不同仍按 Appx 结构识别', () => {
+  const dir = tmp();
+  const windowsApps = path.join(dir, 'WindowsApps');
+  const store = path.join(windowsApps, 'Claude_1.0.0.0_x64__storepublisher');
+  const downloaded = path.join(windowsApps, 'Claude_1.0.1.0_x64__sideloadpublisher');
+  makePlatformInstall(store, 'win32');
+  makePlatformInstall(downloaded, 'win32');
+  assert.equal(isClaudePackageDir(store, 'win32'), true);
+  assert.equal(findClaudePackage(windowsApps, { platform: 'win32', runtime: false }), downloaded);
+});
+
+test('Claude 安装发现：旧版 Windows per-user Setup 目录仍可定位', () => {
+  const dir = tmp();
+  const legacy = path.join(dir, 'AnthropicClaude', 'app-1.2.3.4');
+  makePlatformInstall(legacy, 'win32');
+  assert.equal(findClaudePackage(path.join(dir, 'WindowsApps'), { platform: 'win32', runtime: false, env: { LOCALAPPDATA: dir, ProgramFiles: dir }, home: dir }), legacy);
+});
+
+test('Claude 安装发现：macOS 应用包和 Linux 官方 deb 路径可解析', () => {
+  const dir = tmp();
+  const macHome = path.join(dir, 'mac-home');
+  const macApp = path.join(macHome, 'Applications', 'Claude.app');
+  makePlatformInstall(macApp, 'darwin');
+  assert.equal(findClaudePackage(undefined, { platform: 'darwin', home: macHome }), macApp);
+  assert.equal(claudeResourcesPath(macApp, 'darwin'), path.join(macApp, 'Contents', 'Resources'));
+  assert.equal(path.basename(claudeExecutablePath(macApp, 'darwin')), 'Claude');
+
+  const linuxApp = path.join(dir, 'usr', 'lib', 'claude-desktop');
+  makePlatformInstall(linuxApp, 'linux');
+  assert.equal(findClaudePackage(undefined, { platform: 'linux', roots: [linuxApp] }), linuxApp);
+  assert.equal(claudeResourcesPath(linuxApp, 'linux'), path.join(linuxApp, 'resources'));
+  assert.equal(path.basename(claudeExecutablePath(linuxApp, 'linux')), 'claude-desktop');
+});
+
+test('跨平台手动 CDP attach 可从 macOS/Linux 包的 app.asar 读取壳层译文', () => {
+  const dir = tmp();
+  const macApp = path.join(dir, 'Claude.app');
+  const linuxApp = path.join(dir, 'claude-desktop');
+  makePlatformInstall(macApp, 'darwin');
+  makePlatformInstall(linuxApp, 'linux');
+  makeAsar(path.join(macApp, 'Contents', 'Resources', 'app.asar'), { 'resources/i18n/zh-Hans.json': '{"shell":"macOS"}' });
+  makeAsar(path.join(linuxApp, 'resources', 'app.asar'), { 'resources/i18n/zh-Hans.json': '{"shell":"Linux"}' });
+  assert.deepEqual(readBundledShell('zh-Hans', macApp, 'darwin'), { shell: 'macOS' });
+  assert.deepEqual(readBundledShell('zh-Hans', linuxApp, 'linux'), { shell: 'Linux' });
+});
 
 function writeCatalog(dir, map) {
   fs.mkdirSync(dir, { recursive: true });

@@ -148,6 +148,8 @@ test('installChanged：更新换掉安装目录后需要重绑', async () => {
   assert.equal(installChanged(oldExe, 'C:\\Program Files\\WindowsApps\\Claude_19.9903.1.0_x64__x', () => false), true);
   assert.equal(installChanged(oldExe, 'C:\\Program Files\\WindowsApps\\Claude_19.9903.1.0_x64__x', () => true), false);
   assert.equal(installChanged('C:\\a\\app\\Claude.exe', 'C:\\a', () => false), false);
+  assert.equal(installChanged('C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\app-1.0.0\\Claude.exe', 'C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\app-1.0.1', () => false), true);
+  assert.equal(installChanged('C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\app-1.0.1\\Claude.exe', 'C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\app-1.0.1', () => false), false);
 });
 
 test('跨宿主重载：skipTicks 从状态文件恢复，不再重复注入已处理的窗口', async () => {

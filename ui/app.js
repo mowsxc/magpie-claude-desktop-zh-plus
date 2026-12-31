@@ -274,6 +274,7 @@
     $('log-file').textContent = status.logFile ?? '';
     renderUi(status);
     renderCopy(status);
+    $('cfg-autoapply').disabled = status.ui?.autoApplySupported === false;
     for (const id of ['mode-copy', 'mode-inject']) $(id).classList.toggle('active', status.activeMode === (id === 'mode-copy' ? 'copy' : 'inject'));
     const overall = $('overall');
     const suggestion = status.suggestion;

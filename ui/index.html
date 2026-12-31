@@ -115,7 +115,8 @@
   <div class="card">
     <div class="card-head"><h2>设置</h2></div>
     <div class="form">
-      <label class="check"><input type="checkbox" id="cfg-autoapply"> 启动后自动汉化</label>
+      <label class="check"><input type="checkbox" id="cfg-autoapply"> 启动后自动汉化（Windows）</label>
+      <p class="muted">macOS/Linux 可发现官方安装并读取译文；使用 CDP attach 需先以 <code>--remote-debugging-port=9229</code> 启动 Claude。默认自动看守与中文副本目前仅支持 Windows。</p>
       <div class="field"><label for="cfg-locale">语言</label>
         <select id="cfg-locale"><option value="zh-Hans">简体中文</option></select></div>
       <details class="advanced-field">
