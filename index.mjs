@@ -23,20 +23,24 @@ export function normalizeVersion(value) {
 }
 
 export function shouldAutoApply(paths, copyRoot) {
-  const root = String(copyRoot ?? '').toLowerCase();
+  const normalize = (value) => String(value ?? '').replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
+  const root = normalize(copyRoot);
   const list = Array.isArray(paths)
     ? paths
     : typeof paths === 'string'
       ? paths.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
       : [];
-  const copyRunning = list.some((p) => {
-    const lower = String(p).toLowerCase();
-    if (!lower.startsWith(root)) return false;
-    const rest = lower.slice(root.length);
-    return rest === '' || rest.startsWith('\\') || rest.startsWith('/');
-  });
+  const isCopyPath = (value) => {
+    const candidate = normalize(value);
+    return !!root && (candidate === root || candidate.startsWith(root + '\\'));
+  };
+  const copyRunning = list.some(isCopyPath);
   const officialRunning = list.some((p) => {
-    const lower = String(p).toLowerCase().replaceAll('/', '\\');
+    // A copied install has the same app/Claude.exe + app/resources/app.asar
+    // shape as an AppX package. Exclude our copy path before the structural
+    // package check so copy-only mode never starts the injection watcher.
+    if (isCopyPath(p)) return false;
+    const lower = normalize(p);
     return lower.includes('\\windowsapps\\') || isClaudePackageDir(path.dirname(path.dirname(String(p))));
   });
   return !(copyRunning && !officialRunning);

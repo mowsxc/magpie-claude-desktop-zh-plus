@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { loadVerified, buildResponses, syncCatalogs, checkLocale, cleanCatalogDir } from '../lib/catalog.mjs';
-import { readAsarFile, listAsarDir } from '../lib/asar.mjs';
+import { readAsarFile, readAsarFiles, readAsarHeader, listAsarDir } from '../lib/asar.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -71,7 +71,11 @@ test('asar：按路径读取、列目录、校验失败时报错', () => {
   const dir = tmp();
   const file = path.join(dir, 'a.asar');
   makeAsar(file, { 'resources/i18n/zh-Hans.json': '{"x":"壳层"}', 'resources/i18n/zh-Hant.json': '{}' });
+  assert.match(readAsarHeader(file).toString('utf8'), /zh-Hans\.json/);
   assert.equal(readAsarFile(file, 'resources/i18n/zh-Hans.json').toString('utf8'), '{"x":"壳层"}');
+  const files = readAsarFiles(file, ['resources/i18n/zh-Hans.json', 'resources/i18n/missing.json']);
+  assert.equal(files.get('resources/i18n/zh-Hans.json').toString('utf8'), '{"x":"壳层"}');
+  assert.equal(files.get('resources/i18n/missing.json'), null);
   assert.deepEqual(listAsarDir(file, 'resources/i18n').sort(), ['zh-Hans.json', 'zh-Hant.json']);
   assert.throws(() => readAsarFile(file, 'resources/i18n/nope.json'));
 

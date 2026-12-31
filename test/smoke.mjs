@@ -5,9 +5,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ClaudeZhPlus as plugin } from '../index.mjs';
 import { createRequire } from 'node:module';
+import { createConfigStore } from '../lib/config.mjs';
 const require = createRequire(import.meta.url);
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-'));
+
+test('旧 zh-Hant 配置迁移到 zh-Hans 并保留其他设置', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ ui: { locale: 'zh-Hant', enabled: false, debugPort: 9333 } }));
+  const config = createConfigStore(dir).get();
+  assert.deepEqual(config.ui, { locale: 'zh-Hans', enabled: false, autoApply: true, debugPort: 9333 });
+});
 
 test('工具表与界面配置', async () => {
   const dir = tmp();
@@ -41,9 +49,11 @@ test('工具表与界面配置', async () => {
 
     const cfg = JSON.parse(await api.tool.claude_zh_plus_config.execute({}));
     assert.deepEqual(Object.keys(cfg), ['ui']);
-    const patched = JSON.parse(await api.tool.claude_zh_plus_config.execute({ patch: { ui: { locale: 'zh-Hant' } } }));
-    assert.equal(patched.ui.locale, 'zh-Hant');
-    assert.deepEqual(Object.keys(patched), ['ui']);
+    await assert.rejects(
+      () => api.tool.claude_zh_plus_config.execute({ patch: { ui: { locale: 'zh-Hant' } } }),
+      /zh-Hans/,
+      '没有随包提供完整繁体基础译文时必须明确拒绝该 locale'
+    );
 
     await assert.rejects(() => api.tool.claude_zh_plus_toggle.execute({ on: false }), /confirm/);
     await assert.rejects(() => api.tool.claude_zh_plus_repair.execute({}), /confirm/);
@@ -63,10 +73,15 @@ const OFFICIAL_EXE = path.join('TEST_ROOT', 'Program Files', 'WindowsApps', 'Cla
 
 test('运行副本时不启动注入守护', async () => {
   const { shouldAutoApply } = await import('../index.mjs');
-  const copy = path.join(COPY_ROOT, 'claude.exe');
-  assert.equal(shouldAutoApply([copy], COPY_ROOT), false);
+  const dir = tmp();
+  const copyRoot = path.join(dir, 'Claude-3p', 'zh-plus', 'copy', 'app');
+  fs.mkdirSync(path.join(copyRoot, 'resources'), { recursive: true });
+  fs.writeFileSync(path.join(copyRoot, 'Claude.exe'), 'fixture');
+  fs.writeFileSync(path.join(copyRoot, 'resources', 'app.asar'), 'fixture');
+  const copy = path.join(copyRoot, 'Claude.exe');
+  assert.equal(shouldAutoApply([copy], copyRoot), false, '真实副本目录结构不能被误认成官方 AppX 包');
   assert.equal(shouldAutoApply([OFFICIAL_EXE], COPY_ROOT), true);
-  assert.equal(shouldAutoApply([copy, OFFICIAL_EXE], COPY_ROOT), true);
+  assert.equal(shouldAutoApply([copy, OFFICIAL_EXE], copyRoot), true);
   assert.equal(shouldAutoApply([], COPY_ROOT), true);
 });
 

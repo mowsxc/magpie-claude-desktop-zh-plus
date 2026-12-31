@@ -127,7 +127,7 @@
   }
   for (const button of document.querySelectorAll('[data-tab]')) button.addEventListener('click', () => showTab(button.dataset.tab));
 
-  const LOCALES = { 'zh-Hans': '简体中文', 'zh-Hant': '繁体中文' };
+  const LOCALES = { 'zh-Hans': '简体中文' };
   let kind = 'idle';
   function renderUi(status) {
     const ui = status.ui;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { createAutoApply, isoToTicks } from '../lib/autoapply.mjs';
 
 const EPOCH = 621355968000000000n;
@@ -25,6 +26,7 @@ function makeHarness({ mains }) {
     directory,
     getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
     log: () => {},
+    close: async () => {},
     findPackage: () => 'pkg',
     prepare: () => ({ manifestFile: 'm.json', runDir: path.join(directory, 'run'), manifest: { sourceExecutable: 'C:\\Claude.exe' } }),
     inject: async () => ({ ok: true, result: { state: 'Applied' } }),
@@ -65,6 +67,79 @@ test('没有已存在的 Claude 时跳过值为 0n', async () => {
   h.autoApply.stop();
 });
 
+test('同一宿主 PID 内的两个 autoApply 实例只有一个能持有 watcher 锁', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-same-pid-'));
+  let watches = 0;
+  const make = () => createAutoApply({
+    directory,
+    getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
+    log: () => {},
+    close: async () => {},
+    findPackage: () => 'pkg',
+    prepare: () => ({ manifestFile: 'm.json', runDir: path.join(directory, `run-${watches}`), manifest: { sourceExecutable: 'C:\\Claude.exe' } }),
+    listMains: async () => [],
+    inject: async () => ({ ok: true, result: { state: 'Applied' } }),
+    watch: () => { watches += 1; return { pid: 1, exited: new Promise(() => {}), stop() {} }; }
+  });
+  const first = make();
+  const second = make();
+  try {
+    first.start();
+    second.start();
+    await until(() => watches === 1, 20000);
+    await wait(100);
+    assert.equal(watches, 1, '同 PID 的不同实例不能把 PID 文件误认作自己的锁');
+    assert.equal(Number(first.status().owner) + Number(second.status().owner), 1);
+  } finally {
+    first.stop();
+    second.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('不同宿主 PID 并发回收死锁文件时仅一个实例获得 owner', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-stale-lock-'));
+  const marker = path.join(directory, 'watch-starts.log');
+  fs.writeFileSync(path.join(directory, 'autoload.lock'), `2147483647:${'a'.repeat(32)}`);
+  const moduleUrl = new URL('../lib/autoapply.mjs', import.meta.url).href;
+  const childScript = `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { createAutoApply } from ${JSON.stringify(moduleUrl)};
+    const directory = ${JSON.stringify(directory)};
+    const marker = ${JSON.stringify(marker)};
+    const auto = createAutoApply({
+      directory,
+      getConfig: () => ({ ui: { locale: 'zh-Hans' } }),
+      log: () => {},
+      close: async () => {},
+      findPackage: () => 'fixture',
+      prepare: () => ({ manifestFile: 'manifest.json', runDir: path.join(directory, 'run-' + process.pid), manifest: { sourceExecutable: 'C:\\\\Claude.exe' } }),
+      inject: async () => ({ ok: true }),
+      listMains: async () => [],
+      watch: () => {
+        fs.appendFileSync(marker, process.pid + '\\n');
+        return { pid: process.pid, exited: new Promise(() => {}), stop() {} };
+      }
+    });
+    auto.start();
+    setTimeout(() => { auto.stop(); process.exit(0); }, 1200);
+  `;
+  const children = [];
+  try {
+    children.push(spawn(process.execPath, ['--input-type=module', '-e', childScript], { stdio: 'ignore', windowsHide: true }));
+    children.push(spawn(process.execPath, ['--input-type=module', '-e', childScript], { stdio: 'ignore', windowsHide: true }));
+    await until(() => fs.existsSync(marker), 10000);
+    await wait(250);
+    const starts = fs.readFileSync(marker, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+    assert.equal(starts.length, 1, '对同一份死锁的并发回收必须序列化');
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
+    await Promise.all(children.map((child) => child.exitCode !== null ? Promise.resolve() : new Promise((resolve) => child.once('exit', resolve))));
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('installChanged：更新换掉安装目录后需要重绑', async () => {
   const { installChanged } = await import('../lib/autoapply.mjs');
   const oldExe = 'C:\\Program Files\\WindowsApps\\Claude_19.9903.0.0_x64__x\\app\\Claude.exe';
@@ -98,7 +173,7 @@ test('跨宿主重载：skipTicks 从状态文件恢复，不再重复注入已�
   assert.equal(saved.skipTicks, String(tick));
 });
 
-test('runtime 目录按年龄清理并保留最近目录', async () => {
+test('runtime 目录清理超龄目录，保留期限内的最近目录', async () => {
   const { createAutoApply } = await import('../lib/autoapply.mjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-runtime-'));
   const root = path.join(dir, 'runtime');
@@ -118,14 +193,14 @@ test('runtime 目录按年龄清理并保留最近目录', async () => {
     watch: () => ({ pid: 1, exited: new Promise(() => {}), stop() {} })
   });
   h.start();
-  await until(() => fs.existsSync(path.join(dir, 'watch-state.json')) === false, 500);
+  await until(() => !fs.existsSync(old), 5000);
   const status = h.status();
   assert.equal(typeof status.owner, 'boolean');
   assert.ok(status.runtime);
-  assert.ok(status.runtime.dirs >= 2);
+  assert.ok(status.runtime.dirs >= 1);
   h.stop();
   assert.ok(fs.existsSync(fresh));
-  assert.ok(fs.existsSync(old));
+  assert.equal(fs.existsSync(old), false, '超过 maxAgeMs 的目录不应仅因数量未超限而永久保留');
 });
 
 test('runtime 目录超过保留数时立即清理', async () => {

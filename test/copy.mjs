@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, patchExeHash, exeHash, status, patchedApp, setDefaultLocale } from '../lib/copy/zh.js';
+import { packAsar, headerHash, parseAsar, whitelistTargets, patchExe, patchExeHash, exeHash, status, patchedApp, setDefaultLocale, remove, apply, stopApp } from '../lib/copy/zh.js';
 import { readAsarFile } from '../lib/asar.mjs';
 
 const NEEDLE = '"pt-BR","id-ID"]';
@@ -52,6 +52,9 @@ test('副本核心：asar 加中文资源与白名单后偏移有效、头部哈
   const jsStart = packed.base + Number(jsEntry.offset);
   assert.match(fs.readFileSync(out).subarray(jsStart, jsStart + jsEntry.size).toString('utf8'), /zh-Hans/);
   assert.match(headerHash(out), /^[a-f0-9]{64}$/);
+  const priorHeaderHash = headerHash(out);
+  packAsar(out, out, { add: [{ path: 'i18n/dynamic/zh-Hans.json', data: Buffer.from('{}') }] });
+  assert.notEqual(headerHash(out), priorHeaderHash, '同路径重写必须立即刷新头部哈希缓存');
 });
 
 test('副本核心：exe 内嵌 asar 哈希可被替换且可读取', () => {
@@ -120,6 +123,43 @@ test('packAsar 通用精确替换：每个 from 恰好一次，命中 0 或多�
   assert.throws(() => packAsar(src, path.join(dir, 'bad.asar'), {
     patches: [{ path: rel, from: '不存在', to: 'x' }]
   }), /want 1 hit/);
+});
+
+test('exe 状态扫描跨 1 MiB 边界并按文件变更刷新缓存', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhplus-exe-scan-'));
+  const exe = path.join(dir, 'large.exe');
+  const anchor = '"file":"resources\\\\ion-dist.asar","alg":"SHA256","value":"';
+  const marker = Buffer.from(anchor, 'latin1');
+  const offset = 1024 * 1024 - 7;
+  const buffer = Buffer.alloc(1024 * 1024 + 512, 0x41);
+  buffer.write(anchor + 'c'.repeat(64), offset, 'latin1');
+  fs.writeFileSync(exe, buffer);
+  fs.utimesSync(exe, new Date('2025-01-01T00:00:00Z'), new Date('2025-01-01T00:00:00Z'));
+  assert.deepEqual(exeHash(exe), { hash: 'c'.repeat(64), at: offset + marker.length });
+  buffer.write(anchor + 'd'.repeat(64), offset, 'latin1');
+  fs.writeFileSync(exe, buffer);
+  fs.utimesSync(exe, new Date('2025-01-02T00:00:00Z'), new Date('2025-01-02T00:00:00Z'));
+  assert.deepEqual(exeHash(exe), { hash: 'd'.repeat(64), at: offset + marker.length });
+});
+
+test('副本停止失败时拒绝删除文件', () => {
+  assert.throws(() => remove({ stop: () => false }), /已保留副本文件/);
+});
+
+test('重建停止失败时，在复制或修改文件前退出', () => {
+  let stopCalls = 0;
+  assert.throws(() => apply({
+    resolveInstall: () => ({ package: 'fixture', app: 'unused' }),
+    stop: () => { stopCalls += 1; return false; },
+  }), /已中止重建/);
+  assert.equal(stopCalls, 1);
+});
+
+test('副本进程枚举异常时停止确认失败，不会按空列表继续', () => {
+  let killCalls = 0;
+  assert.equal(stopApp({ list: () => { throw new Error('query failed') }, kill: () => { killCalls += 1 }, timeoutMs: 0 }), false);
+  assert.equal(killCalls, 0);
+  assert.equal(stopApp({ list: () => [], kill: () => {}, timeoutMs: 0 }), true);
 });
 
 test('开发者菜单五项 label 都有中文替换', () => {
