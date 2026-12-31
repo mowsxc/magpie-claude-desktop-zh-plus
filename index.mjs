@@ -144,8 +144,8 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     if (!copyMode && config.ui.enabled && autoState.last && autoState.last.state !== 'Applied' && autoState.last.state !== 'InjectionSuspended' && autoState.last.label !== 'persisted') return { level: 'bad', text: '上次注入失败，点「一键修复」重试', action: 'repair' };
     if (!copyMode && autoState.last?.state === 'InjectionSuspended') return { level: 'warn', text: '已暂停注入，等待下次 Claude 窗口', action: null };
     if (!copyMode && !autoApplySupported) return activeMode === 'inject'
-      ? { level: 'ok', text: '已通过 CDP attach 注入当前窗口', action: null }
-      : { level: 'warn', text: '已发现 Claude；以调试端口启动后使用 CDP attach，默认自动看守仅支持 Windows', action: null };
+      ? { level: 'warn', text: '当前为实验性 CDP attach；macOS/Linux 尚未完成实机验证，自动看守不适用', action: null }
+      : { level: 'warn', text: 'macOS/Linux 路径发现与 CDP attach 为实验性，尚未实机验证；自动看守仅支持 Windows', action: null };
     if (copyState.stale) return { level: 'warn', text: '官方版本已更新，建议重建中文副本', action: 'copy-build' };
     if (!copyMode && config.ui.enabled && config.ui.autoApply && !autoState.running) return { level: 'warn', text: '自动汉化守护未运行，点「一键修复」恢复', action: 'repair' };
     if (!copyMode && config.ui.enabled && autoState.standby) return { level: 'warn', text: '守护处于备用，另一个宿主持有锁', action: null };
@@ -205,7 +205,9 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const add = (id, name, level, detail, fix) => checks.push({ id, name, level, detail, ...(fix ? { fix } : {}) });
 
     const pkg = findClaudePackage();
-    add('claude', 'Claude 安装', pkg ? 'ok' : 'bad', pkg ?? '没找到 Claude 安装目录');
+    add('claude', autoApplySupported ? 'Claude 安装' : 'Claude 安装路径（实验）', pkg ? (autoApplySupported ? 'ok' : 'warn') : 'bad', pkg
+      ? (autoApplySupported ? pkg : `${pkg}（候选路径，未在本平台实机验证）`)
+      : '没找到 Claude 安装目录');
     const copyState = copyZh.status();
     const copyRunning = !!copyState.copy?.running;
     const paths = runningClaudePaths();
@@ -216,7 +218,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
     const anyRunning = copyRunning || officialRunning || attached || (autoApplySupported && executable ? (await listClaudeMains(executable)).length > 0 : false);
     const runningHint = autoApplySupported
       ? config.ui.enabled && config.ui.autoApply ? 'Claude 没有在运行，启动后会自动汉化' : 'Claude 没有在运行，手动启动后可点「立即注入」'
-      : 'macOS/Linux 使用 CDP attach 时，请先以 --remote-debugging-port 启动 Claude';
+      : 'macOS/Linux 的路径发现与 CDP attach 尚未实机验证；自动看守不适用';
     const runningDetail = copyRunning && !officialRunning ? '中文副本运行中' : attached ? '已连接调试端口' : anyRunning ? `${paths.length || 1} 个主进程` : runningHint;
     add('running', 'Claude 运行', anyRunning ? 'ok' : 'warn', runningDetail);
     const claudeProcesses = listClaudeProcessesSync();
@@ -324,7 +326,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       execute: async () => text(snapshot())
     },
     claude_zh_plus_toggle: {
-      description: '一键开关界面汉化：Windows 可立即注入并启用自动看守；macOS/Linux 可准备译文后用 CDP attach。关闭会停止自动注入。需先征得用户同意，并把 confirm 设为 "toggle"。',
+      description: '一键开关界面汉化：Windows 可立即注入并启用自动看守；macOS/Linux 的 CDP attach 属未实机验证的实验功能。关闭会停止自动注入。需先征得用户同意，并把 confirm 设为 "toggle"。',
       args: { type: 'object', properties: { on: { type: 'boolean' }, confirm: { type: 'string' } }, required: ['on'], additionalProperties: false },
       execute: async ({ on, confirm }) => {
         confirmed(confirm, 'toggle');
@@ -338,7 +340,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
         }
         const info = refreshUi();
         if (info.error) throw new Error(`译文还没准备好：${info.error}。到「诊断」点一键修复。`);
-        if (!autoApplySupported) return text({ on, note: '译文已准备好；当前平台请通过 CDP attach 连接已使用 --remote-debugging-port 启动的 Claude，默认自动看守仅支持 Windows' });
+        if (!autoApplySupported) return text({ on, note: 'macOS/Linux 的 CDP attach 属实验功能，尚未完成实机验证；自动看守仅支持 Windows' });
         autoApply.applyNow({ attempts: 3 }).catch((error) => log('inject-error', 'toggle', error?.message ?? String(error)));
         return text({ on, note: '界面汉化已开启，正在向当前 Claude 窗口注入；之后每次启动 Claude 都会自动汉化' });
       }
@@ -349,7 +351,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       execute: async () => text(await diagnose())
     },
     claude_zh_plus_repair: {
-      description: 'Windows 关闭残留开发者工具窗口、重试注入；macOS/Linux 提示使用 CDP attach。需确认并把 confirm 设为 "repair"。',
+      description: 'Windows 关闭残留开发者工具窗口、重试注入；macOS/Linux 仅提示实验性 CDP attach 尚未实机验证。需确认并把 confirm 设为 "repair"。',
       args: { type: 'object', properties: { confirm: { type: 'string' } }, additionalProperties: false },
       execute: async ({ confirm } = {}) => {
         confirmed(confirm, 'repair');
@@ -357,7 +359,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
       }
     },
     claude_zh_plus_ui: {
-      description: '管理界面汉化：sync 从已校验的译文缓存复制中文；prepare 校验译文；apply 使用 Windows 自动注入看守；macOS/Linux 可用 attach/detach 连接以 --remote-debugging-port 启动的 Claude；status 查看状态。',
+      description: '管理界面汉化：sync 从已校验的译文缓存复制中文；prepare 校验译文；apply 使用 Windows 自动注入看守；macOS/Linux 的 attach/detach 为未实机验证的实验功能；status 查看状态。',
       args: {
         type: 'object',
         properties: { action: { type: 'string', enum: ['sync', 'prepare', 'apply', 'attach', 'status', 'detach'] }, confirm: { type: 'string' } },
@@ -393,7 +395,7 @@ export async function ClaudeZhPlus(input = {}, options = {}) {
             const version = await (await fetch(endpoint, { signal: AbortSignal.timeout(5000) })).json();
             if (!version.webSocketDebuggerUrl) throw new Error('调试端口没有 webSocketDebuggerUrl');
             await injector.attach(version.webSocketDebuggerUrl);
-            return text({ attached: true, endpoint, info });
+            return text({ attached: true, endpoint, info, experimental: !autoApplySupported });
           } catch (error) {
             injector.detach();
             injector = null;

@@ -66,7 +66,7 @@ test('Claude 安装发现：macOS 应用包和 Linux 官方 deb 路径可解析'
   assert.equal(path.basename(claudeExecutablePath(linuxApp, 'linux')), 'claude-desktop');
 });
 
-test('跨平台手动 CDP attach 可从 macOS/Linux 包的 app.asar 读取壳层译文', () => {
+test('候选 macOS/Linux 安装布局 fixture 可读取 app.asar 壳层译文（不代表实机支持）', () => {
   const dir = tmp();
   const macApp = path.join(dir, 'Claude.app');
   const linuxApp = path.join(dir, 'claude-desktop');
